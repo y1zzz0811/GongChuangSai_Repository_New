@@ -192,7 +192,7 @@ class RingLink:
             return
         request, ring, requested_at, kind, moved_mm = self.pending
         timeout = TOP_TIMEOUT_S if kind == b"TOP" else 89 if kind == b"RAW" else RING_TIMEOUT_S
-        frame_age_limit = TOP_FRAME_AGE_S if kind == b"TOP" else (0.65 if kind == b"RAW" else RING_FRAME_AGE_S)
+        frame_age_limit = TOP_FRAME_AGE_S if kind == b"TOP" else ((1.0 if getattr(self.raw, "static_test", False) else 0.65) if kind == b"RAW" else RING_FRAME_AGE_S)
         group_age_limit = TOP_GROUP_AGE_MS if kind == b"TOP" else (6000 if kind == b"RAW" else 1500)
         if now - requested_at >= timeout:
             if self.debug:
@@ -283,11 +283,12 @@ class RingLink:
             # MCU reaction margin. Age reflects the oldest median sample.
             remaining = (self.raw.dwell - (now - self.tracker.last_motion)
                          if self.tracker.last_motion is not None else -1)
-            if now - stamp > 0.35 or (not getattr(self.raw, 'static_test', False)
+            latest_limit = 0.9 if getattr(self.raw, "static_test", False) else 0.35
+            if now - stamp > latest_limit or (not getattr(self.raw, 'static_test', False)
                                       and not getattr(self.raw, 'unlimited_stop', False)
                                       and remaining < self.raw.action + 0.35):
                 self.samples.pop(0)
-                self._report_status('RAW WAIT: latest frame >350ms or insufficient stop time', now)
+                self._report_status(f'RAW WAIT: latest frame >{latest_limit*1000:.0f}ms or insufficient stop time', now)
                 return
         packet = body + f",{crc8(body):02X}\n".encode("ascii")
         if self.port.write(packet) != len(packet):

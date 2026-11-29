@@ -4,10 +4,12 @@
 空格保存两路原图和识别结果；Q/Esc 退出。--no-uart 可关闭二维码串口发送。
 """
 import argparse
+import copy
 from collections import Counter
 from dataclasses import dataclass, replace
 from datetime import datetime
 from pathlib import Path
+import math
 import threading
 import time
 import tkinter as tk
@@ -32,7 +34,7 @@ from stacking_vision import DEFAULT_TOP_SEARCH_MM, StackVision
 # 若物理接线相反，交换两个路径。也可以填写 /dev/v4l/by-path/ 下的稳定路径。
 CAMERA_DEVICES = ("/dev/video0", "/dev/video2")
 # 保留各识别脚本已经使用的分辨率和 YUYV 色彩格式；完整画面只缩放、不裁剪。
-CAMERA_MODES = (("YUYV", 640, 480, 10), ("YUYV", 800, 600, 10))
+CAMERA_MODES = (("YUYV", 640, 480, 10), ("MJPG", 800, 600, 30))
 ENABLE_UART = True
 
 # Reuse only the identity, never old geometry or millimeter measurements.
@@ -155,7 +157,7 @@ def qr_result(frame, detector):
 
 def circle_result(frame, detector, history, metric=None, now=None, requested_ring=None):
     height, width = frame.shape[:2]
-    origin = np.array(image_center((width, height)))
+    origin = np.array(metric.zero_pixel if metric is not None else image_center((width, height)))
     display = frame.copy()
     now = time.monotonic() if now is None else now
     if requested_ring is None:
@@ -211,7 +213,8 @@ def circle_result(frame, detector, history, metric=None, now=None, requested_rin
         text(display, line, (8, 22+row*23), confirmed_color, 0.44)
     # 最后绘制中心十字，即使没有识别到圆圈、圆心与中心重合，也保留中心标识。
     cross(display, origin, (0, 255, 0), 18)
-    text(display, "IMAGE CENTER", (int(origin[0])+22, int(origin[1])-15), scale=0.4)
+    text(display, "GRIPPER CENTER" if metric is not None else "IMAGE CENTER",
+         (int(origin[0])+22, int(origin[1])-15), scale=0.4)
     legend = "Camera 2 | dx: right + | dy: down +" if metric is None else "Camera 2 | +Fwd: forward | +Left: left"
     text(display, legend, (8, height-12), scale=0.42)
     return display, found
@@ -237,6 +240,8 @@ class RecognitionCamera:
         self.uart_status = "串口已关闭"
         self._vision_request = (None, None)
         self._vision_status = ''
+        self._vision_detections = ([], 0.0)
+        self._vision_reply = None
         self.thread = threading.Thread(target=self.run, daemon=True)
         self.thread.start()
 
@@ -256,6 +261,26 @@ class RecognitionCamera:
         with self.lock:
             return self._vision_status
 
+    def set_vision_detections(self, records, stamp):
+        with self.lock:
+            self._vision_detections = (list(records), stamp)
+
+    def vision_detections(self):
+        with self.lock:
+            return self._vision_detections
+
+    def set_vision_reply(self, mode, frame, stamp):
+        with self.lock:
+            records, _ = self._vision_detections
+            self._vision_reply = (mode, copy.deepcopy(records), stamp, time.monotonic())
+
+    def vision_reply(self):
+        with self.lock:
+            if self._vision_reply is not None and time.monotonic()-self._vision_reply[3] <= 2.0:
+                return self._vision_reply
+            self._vision_reply = None
+            return None
+
     def run(self):
         port = None
         try:
@@ -274,6 +299,7 @@ class RecognitionCamera:
             ring_history = {}
             previous_values, last_print = (), 0.0
             previous_sequence = -1
+            last_raw_prescan = -math.inf
             last_processed = time.monotonic()
             while not self.stop_event.is_set():
                 started = time.monotonic()
@@ -318,22 +344,46 @@ class RecognitionCamera:
                     details = f"{self.uart_status}；{info}"
                 else:
                     request_mode, requested_ring = self.vision_request()
-                    if request_mode in ("TOP", "RAW"):
+                    reply = self.vision_reply() if request_mode is None else None
+                    if (request_mode is None and self.raw_detector is not None
+                            and captured_at-last_raw_prescan >= 0.35):
+                        # Identify tray material while it is rotating, before
+                        # the controller asks for the final pickup coordinate.
+                        self.raw_detector.prescan(frame, captured_at)
+                        last_raw_prescan = captured_at
+                    if request_mode in ("TOP", "RAW") or reply is not None:
                         # RingLink owns TOP/RAW work during a tagged request.
                         # Avoid running the unrelated numbered-ring detector
                         # on the same frame while it is doing that work.
                         display, circles = frame.copy(), {}
-                        text(display, f"{request_mode} REQUEST ACTIVE", (10, 28),
+                        mode = reply[0] if reply else request_mode
+                        text(display, f"LAST {mode} POSITION (LIVE VIEW)" if reply else f"{mode} REQUEST ACTIVE", (10, 28),
                              (0, 255, 255), 0.55)
-                        text(display, self.vision_status(), (10, 52), (0, 255, 255), 0.42)
-                        cross(display, ((frame.shape[1]-1)/2, (frame.shape[0]-1)/2),
+                        if reply is None:
+                            text(display, self.vision_status(), (10, 52), (0, 255, 255), 0.42)
+                        records, observed_at = (reply[1], reply[2]) if reply else self.vision_detections()
+                        if reply is not None or time.monotonic() - observed_at <= 1.5:
+                            for item in records:
+                                center = tuple(np.rint(item['center']).astype(int))
+                                cv2.polylines(display, [np.rint(item['rim']).astype(np.int32)],
+                                              True, (0, 255, 0), 2)
+                                cross(display, center, (0, 255, 0), 18)
+                                label = f"{item['color']} {item['source']}" + (
+                                    " FALLBACK" if item.get('edge_fallback') else "")
+                                text(display, label, (max(5, center[0] - 65), max(80, center[1] - 15)),
+                                     (0, 255, 0), 0.43)
+                        cross(display, self.ring_metric.zero_pixel if self.ring_metric is not None
+                              else ((frame.shape[1]-1)/2, (frame.shape[0]-1)/2),
                               (0, 255, 0), 18)
                     else:
                         display, circles = circle_result(frame, detector, ring_history, self.ring_metric,
                                                          now=captured_at, requested_ring=requested_ring)
                     h, w = frame.shape[:2]
-                    details = f"图像中心 ({(w-1)/2:g}, {(h-1)/2:g})；"
-                    if request_mode in ("TOP", "RAW"):
+                    zero = self.ring_metric.zero_pixel if self.ring_metric is not None else ((w-1)/2, (h-1)/2)
+                    details = f"夹爪零点 ({zero[0]:g}, {zero[1]:g})；"
+                    if reply is not None:
+                        details += f"实时画面；上次 {reply[0]} 坐标标记（保留2秒）"
+                    elif request_mode in ("TOP", "RAW"):
                         details += self.vision_status() or f"{request_mode} 请求处理中"
                     else:
                         details += "、".join(sorted(circles)) + " 号圆环已确认" if circles else "等待编号圆环确认"
@@ -497,7 +547,7 @@ def main(argv=None):
     if args.pickup_test:
         args.route2_vision = args.vision_debug = True
         if args.ring_metric is None:
-            args.ring_metric = Path(__file__).with_name("ring_metric_Z184_image_center.json")
+            args.ring_metric = Path(__file__).with_name("ring_metric_20261129_camera2.json")
     if args.headless and args.duration <= 0:
         parser.error("--headless 需要 --duration 指定正数秒数")
     if args.route2_vision and (not args.ring_metric or args.no_uart or not ENABLE_UART):
@@ -515,7 +565,7 @@ def main(argv=None):
                if args.route2_vision else None)
         if top is not None:
             u, v = metric.zero_pixel
-            print(f"视觉联调：夹爪零点=图像中心 ({u:g}, {v:g})，统一TOP回传仅受协议每轴±500mm限制", flush=True)
+            print(f"视觉联调：夹爪零点=原图 ({u:g}, {v:g})，统一TOP回传仅受协议每轴±500mm限制", flush=True)
         raw = RawTarget.load(metric, args.raw_config) if args.raw_config else None
         devices = CAMERA_DEVICES or usb_devices(command("v4l2-ctl", "--list-devices"))[:2]
         if len(devices) != 2 or len({Path(d).resolve() for d in devices}) != 2:
@@ -530,7 +580,7 @@ def main(argv=None):
                                                 ring_metric=metric if index == 1 else None,
                                                 vision_camera=vision_camera,
                                                 top=top if index == 0 else None,
-                                                raw=raw if index == 0 else None,
+                                                raw=raw,
                                                 vision_debug=args.vision_debug))
             print(f"摄像头 {index+1}：{device}，请求 {mode[1]}x{mode[2]} {mode[0]} {mode[3]} FPS", flush=True)
         if args.headless:

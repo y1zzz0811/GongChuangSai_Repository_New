@@ -12,8 +12,7 @@ from stacking_vision import DIRECTIONS, PIXELS_PER_MM, add_preview_arguments, ru
 # Empirical ground forward correction: actual 10/20/30mm vs vision 15/25/40mm.
 # Zero-preserving least squares: sum(actual*vision)/sum(vision**2).
 GROUND_FWD_SCALE = 1850.0 / 2450.0
-# User-approved provisional tray correction (2026-11-24); remeasure on the
-# 140mm RAW plane. Kept separate from ground so they can be calibrated apart.
+# Provisional RAW correction is tracked separately from the ground scale.
 RAW_FWD_SCALE = 1850.0 / 2450.0
 
 COLOR_IDS = {'RED': '1', 'YELLOW': '2', 'BLUE': '3', 'GREEN': '4', 'BLACK': '5', 'LIGHTBLUE': '6'}
@@ -162,8 +161,15 @@ class AxisVision(CirclePickupVision):
             cx, cy, radius = local[best]
             center = np.array([cx, cy])
             disk = refine_top_disk(lab_float, center, radius)
+            edge_fallback = False
             if disk is None:
-                continue
+                # A same-colour cylinder side can join the face in the colour
+                # component and make the filled-disk fit fail. Preview only:
+                # retain a strong Hough edge for the later rim/colour checks.
+                if not getattr(self, 'allow_face_fallback', False) or scores[best] < 2.0:
+                    continue
+                disk = (center, radius)
+                edge_fallback = True
             center, radius = disk
             if not plane.radius*0.80 <= radius <= plane.radius*(1.30 if plane.height == 140 else 1.20):
                 continue
@@ -192,6 +198,7 @@ class AxisVision(CirclePickupVision):
             rim = plane.project(center + radius * DIRECTIONS)
             scores[best] *= np.exp(-((radius / plane.radius - 1) / 0.10) ** 2)
             item = {'color': color, 'source': source, 'offset': offset,
+                    'edge_fallback': edge_fallback,
                     'center': axis_pixel, 'rim': rim, 'score': float(scores[best])}
             if all(np.linalg.norm(offset - old['offset']) > 8 for old in candidates):
                 candidates.append(item)
@@ -199,6 +206,22 @@ class AxisVision(CirclePickupVision):
                 index = min(range(len(candidates)), key=lambda i: np.linalg.norm(offset - candidates[i]['offset']))
                 if item['score'] > candidates[index]['score']:
                     candidates[index] = item
+        if getattr(self, 'allow_face_fallback', False):
+            safe = []
+            # Prefer a strict disk over an edge fallback; among overlapping
+            # proposals for the same object, keep only the strongest one.
+            ordered = sorted(candidates, key=lambda item: (not item['edge_fallback'], item['score']), reverse=True)
+            for item in ordered:
+                radius_px = np.mean(np.linalg.norm(item['rim'] - item['center'], axis=1))
+                duplicate = any(
+                    other['color'] == item['color']
+                    and np.linalg.norm(other['center'] - item['center']) < 0.8 * (
+                        radius_px + np.mean(np.linalg.norm(other['rim'] - other['center'], axis=1)))
+                    for other in safe)
+                if duplicate:
+                    continue
+                safe.append(item)
+            return safe
         return candidates
 
     def detect(self, frame):
@@ -210,7 +233,7 @@ class AxisVision(CirclePickupVision):
         self.axis_records = tops
         self.axis_records.sort(key=lambda item: np.linalg.norm(item['offset']))
         for item in self.axis_records:
-            label = item['color'] + ' ' + item['source']
+            label = item['color'] + ' ' + item['source'] + (' FALLBACK' if item['edge_fallback'] else '')
             self.detected_circles.append((label, (item['center'], item['rim'], item['offset'], item['score'])))
         if not self.detected_circles:
             return 'NO RELIABLE AXIS EDGE', None
@@ -339,13 +362,15 @@ def main():
     cv2.setNumThreads(2)
     parser = argparse.ArgumentParser(description=__doc__)
     add_preview_arguments(parser)
-    parser.set_defaults(calibration=Path(__file__).resolve().with_name('ring_metric_Z184_image_center.json'), search_mm=40)
+    parser.set_defaults(calibration=Path(__file__).resolve().with_name('ring_metric_20261129_camera2.json'), search_mm=40, camera_fourcc='MJPG', camera_fps=30, latest_frame=True)
     next(a for a in parser._actions if a.dest == 'calibration').required = False
     parser.add_argument('--tray-height-mm', type=float, default=80)
     parser.add_argument('--part-height-mm', type=float, default=60)
     parser.add_argument('--roi', nargs=4, type=int)
     parser.add_argument('--surface', choices=['auto', 'ground', 'tray'], default='auto',
                         help='Select actual support plane for metric coordinates')
+    parser.add_argument('--face-fallback', action='store_true',
+                        help='Preview only: allow strong circle edges when same-colour sides prevent disk fitting')
     parser.add_argument('--top-search-mm', type=float, default=None,
                         help='Legacy option, ignored; TOP replies use the +/-500mm protocol range')
     parser.add_argument('--raw-static-test', action='store_true',
@@ -373,6 +398,8 @@ def main():
             parser.error('Use either formal --raw-config or --raw-static-test, not both')
     if args.uart and args.image:
         parser.error('Image replay never transmits')
+    if args.face_fallback and (args.uart or args.surface not in ('tray', 'ground')):
+        parser.error('--face-fallback is for tray/ground preview only; serial output remains strict')
     if args.uart and (args.tray_height_mm != 80 or args.part_height_mm != 60):
         parser.error('Protocol 2.0 uses tray 80mm / part 60mm; custom heights are preview-only')
     validate_preview_arguments(parser, args, max_search_mm=40)
@@ -389,6 +416,7 @@ def main():
         else:
             vision = FixedSurfaceTopVision(calibration, args.grid_mm, args.tray_height_mm,
                         args.part_height_mm, args.diameter_mm, args.base_diameter_mm, args.roi, args.surface)
+        vision.allow_face_fallback = args.face_fallback
         if args.image:
             from stacking_vision import read_image, write_image
             frame = read_image(args.image)

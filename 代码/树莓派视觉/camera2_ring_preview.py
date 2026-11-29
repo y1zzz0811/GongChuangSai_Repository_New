@@ -12,7 +12,7 @@ from ring_metric import RingMetric
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--calibration', type=Path, default=Path(__file__).resolve().with_name('ring_metric_Z184_image_center.json'))
+    parser.add_argument('--calibration', type=Path, default=Path(__file__).resolve().with_name('ring_metric_20261129_camera2.json'))
     parser.add_argument('--device', default='/dev/video2')
     parser.add_argument('--uart', action='store_true', help='Enable ground-ring VQ/VR UART')
     parser.add_argument('--headless', action='store_true')

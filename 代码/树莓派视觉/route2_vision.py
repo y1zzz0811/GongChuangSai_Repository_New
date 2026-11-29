@@ -170,6 +170,15 @@ class RingLink:
                         # Skip the next buffered frame as well as existing frames.
                         self.last_frame = self.camera.capture.snapshot()[1] + 1
                         self.samples.clear()
+                        if kind == b"RAW" and getattr(self.raw, 'rotating_raw', False):
+                            seed = self.raw.recent_stopped_sample(match[2].decode(), now)
+                            if seed is not None:
+                                # A pre-request observation only shortens the
+                                # stability check. The reply still requires
+                                # two newly captured, matching coordinates.
+                                self.samples.append(seed)
+                                if self.debug:
+                                    print('RAW preidentified rotating target; checking fresh stop frames', flush=True)
                         self.tracker = self.raw_stop.begin(
                             match[2].decode(), moved_mm,
                             kind == b"RAW" and match[4] is not None, now, self.raw)
@@ -228,6 +237,10 @@ class RingLink:
             else:
                 status, observation = detector.detect(result["raw"])
                 offset = None if observation is None else observation[2]
+            setter = getattr(self.camera, 'set_vision_detections', None)
+            if setter is not None:
+                vision = detector.vision.vision if kind == b"RAW" else detector.vision
+                setter(vision.axis_records, stamp)
             now += time.monotonic() - started
             if kind == b"RAW" and offset is None:
                 self._report_status(getattr(detector, 'status', 'RAW WAIT: no valid target'), now)
@@ -251,15 +264,17 @@ class RingLink:
             return
         self.samples.append((offset, stamp))
         if len(self.samples) < 3:
-            self._report_status(f'WAIT: stable sample {len(self.samples)}/3', now)
+            self._report_status(f'WAIT: stable sample {len(self.samples)}/3 Fwd={offset[0]:+.1f} Left={offset[1]:+.1f}mm', now)
             return
         axes = tuple(zip(*(sample for sample, _ in self.samples)))
-        if any(max(axis) - min(axis) > 2 for axis in axes):
+        spreads = [max(axis) - min(axis) for axis in axes]
+        if any(spread > 5 for spread in spreads):
             if self.debug:
-                print(f"VQ ID={request}: three-frame spread exceeds 2 mm", flush=True)
+                print(f"VQ ID={request}: three-frame spread Fwd={spreads[0]:.1f} Left={spreads[1]:.1f}mm exceeds 5mm", flush=True)
             self.samples.pop(0)
-            self._report_status('WAIT: coordinate spread exceeds 2mm', now)
+            self._report_status(f'WAIT: spread Fwd={spreads[0]:.1f} Left={spreads[1]:.1f}mm >5mm', now)
             return
+        self._report_status(f'STABLE 3/3 Fwd={sorted(axes[0])[1]:+.1f} Left={sorted(axes[1])[1]:+.1f}mm spread={spreads[0]:.1f}/{spreads[1]:.1f}mm', now)
         forward, left = (round(sorted(axis)[1] * 1000) for axis in axes)
         age = math.ceil((now - self.samples[0][1]) * 1000)
         if age > group_age_limit:
@@ -286,6 +301,10 @@ class RingLink:
         packet = body + f",{crc8(body):02X}\n".encode("ascii")
         if self.port.write(packet) != len(packet):
             raise OSError("视觉串口帧未写完整")
+        if kind is not None:
+            setter = getattr(self.camera, 'set_vision_reply', None)
+            if setter is not None:
+                setter(kind.decode(), result['raw'], stamp)
         if kind == b"RAW":
             self.raw_stop.remember(ring, moved_mm, (forward / 1000, left / 1000), self.tracker)
         if self.debug:

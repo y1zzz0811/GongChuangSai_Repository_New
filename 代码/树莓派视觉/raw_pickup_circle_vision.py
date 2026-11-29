@@ -157,7 +157,7 @@ class CirclePickupVision(StackVision):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     add_preview_arguments(parser)
-    default_calibration = Path(__file__).resolve().with_name("ring_metric_Z184_image_center.json")
+    default_calibration = Path(__file__).resolve().with_name("ring_metric_20261129_camera2.json")
     parser.set_defaults(search_mm=40, calibration=default_calibration)
     next(action for action in parser._actions if action.dest == "calibration").required = False
     parser.add_argument("--tray-height-mm", type=float, default=80)

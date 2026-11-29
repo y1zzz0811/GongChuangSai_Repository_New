@@ -262,7 +262,7 @@ class Setup:
 def main():
     base = Path(__file__).resolve().parent
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--calibration', type=Path, default=base/'ring_metric_Z184_image_center.json')
+    parser.add_argument('--calibration', type=Path, default=base/'ring_metric_20261129_camera2.json')
     parser.add_argument('--camera', help='相机2设备；默认沿用统一程序的第二路')
     parser.add_argument('--output', type=Path, default=base/'raw_config.json')
     parser.add_argument('--draft', type=Path, default=base/'raw_config.draft.json')

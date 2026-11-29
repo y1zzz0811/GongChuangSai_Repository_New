@@ -17,10 +17,11 @@ class RingMetric:
 
     X points forward and Y left. Board coordinates may use any common unit
     and origin. The known rim diameter supplies the scale. The gripper
-    reference is always the original image center, not the optical principal point.
+    reference is the taught gripper pixel, not the optical principal point.
     """
 
-    def __init__(self, image_size, camera_matrix, dist_coeffs, ground_marks, diameters_mm):
+    def __init__(self, image_size, camera_matrix, dist_coeffs, ground_marks, diameters_mm,
+                 zero_pixel=None):
         self.image_size = tuple(image_size)
         self.camera_matrix = np.asarray(camera_matrix, dtype=np.float64)
         self.dist_coeffs = np.asarray(dist_coeffs, dtype=np.float64).reshape(-1)
@@ -54,18 +55,19 @@ class RingMetric:
         if (not np.isfinite(error).all() or error.max() > 2 or self.camera_position[2] <= 0
                 or np.any((plane @ self.rotation.T + tvec.ravel())[:, 2] <= 0)):
             raise ValueError("地面标定重投影误差过大或坐标轴方向错误")
-        self.zero_pixel = image_center(self.image_size)
+        self.zero_pixel = image_center(self.image_size) if zero_pixel is None else tuple(zero_pixel)
+        if (len(self.zero_pixel) != 2 or not np.isfinite(self.zero_pixel).all()
+                or np.any(np.asarray(self.zero_pixel) < 0)
+                or np.any(np.asarray(self.zero_pixel) >= self.image_size)):
+            raise ValueError('夹爪零点必须位于原始图像内')
         zero = self._plane_points(np.asarray(self.zero_pixel).reshape(1, 2))
         if zero is None:
-            raise ValueError("图像中心视线无法投影到地面")
+            raise ValueError("夹爪零点视线无法投影到地面")
         self.zero_on_plane = zero[0]
 
     @classmethod
     def load(cls, path):
         config = json.loads(Path(path).read_text(encoding="utf-8-sig"))
-        # Read old calibration files without allowing their taught UV to
-        # override the image-center rule. Intrinsics/extrinsics stay intact.
-        config.pop("zero_pixel", None)
         return cls(**config)
 
     def _plane_points(self, pixels):

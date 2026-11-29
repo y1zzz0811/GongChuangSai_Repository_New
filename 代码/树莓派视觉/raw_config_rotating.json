@@ -1,0 +1,88 @@
+{
+  "pickup": [
+    424.0,
+    282.0
+  ],
+  "window_mm": 8.0,
+  "unlimited_stop": true,
+  "static_manual": true,
+  "rotating_raw": true,
+  "minimum_stop_ms": null,
+  "pickup_clear_ms": null,
+  "lab_ranges": {
+    "1": [
+      [
+        55,
+        155,
+        145
+      ],
+      [
+        235,
+        245,
+        235
+      ]
+    ],
+    "2": [
+      [
+        100,
+        90,
+        160
+      ],
+      [
+        255,
+        145,
+        250
+      ]
+    ],
+    "3": [
+      [
+        20,
+        150,
+        0
+      ],
+      [
+        195,
+        245,
+        120
+      ]
+    ],
+    "4": [
+      [
+        65,
+        15,
+        145
+      ],
+      [
+        255,
+        85,
+        240
+      ]
+    ],
+    "5": [
+      [
+        0,
+        105,
+        105
+      ],
+      [
+        85,
+        145,
+        150
+      ]
+    ],
+    "6": [
+      [
+        90,
+        70,
+        45
+      ],
+      [
+        255,
+        145,
+        125
+      ]
+    ]
+  },
+  "_reference_only": true,
+  "_note": "Manual static demonstration only. LAB ranges and image-centre pickup window are initial references, not measured field calibration. Colors: 1 red, 2 yellow, 3 blue, 4 green, 5 black, 6 light blue."
+}

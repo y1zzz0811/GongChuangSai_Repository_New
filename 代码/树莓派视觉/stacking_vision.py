@@ -255,16 +255,23 @@ def run(args, vision, observe=None, title=PREVIEW, prefix="stack"):
             write_image(args.output, vision.annotate(frame, status, result))
         return
 
-    capture = cv2.VideoCapture(args.device, cv2.CAP_V4L2)
-    try:
-        if not capture.isOpened():
-            raise ValueError("无法打开相机 2，请先关闭占用它的双摄程序")
+    latest = getattr(args, "latest_frame", False)
+    if latest:
+        from dual_camera_preview import Camera
         width, height = vision.calibration.image_size
-        capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"YUYV"))
-        capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
-        capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
-        capture.set(cv2.CAP_PROP_FPS, 10)
-        capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+        capture = Camera(args.device, (args.camera_fourcc, width, height, args.camera_fps))
+    else:
+        capture = cv2.VideoCapture(args.device, cv2.CAP_V4L2)
+    try:
+        if not latest:
+            if not capture.isOpened():
+                raise ValueError("无法打开相机 2，请先关闭占用它的双摄程序")
+            width, height = vision.calibration.image_size
+            capture.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*getattr(args, "camera_fourcc", "YUYV")))
+            capture.set(cv2.CAP_PROP_FRAME_WIDTH, width)
+            capture.set(cv2.CAP_PROP_FRAME_HEIGHT, height)
+            capture.set(cv2.CAP_PROP_FPS, getattr(args, "camera_fps", 10))
+            capture.set(cv2.CAP_PROP_BUFFERSIZE, 1)
         cv2.namedWindow(title)
 
         def print_pixel(event, u, v, _flags, _userdata):
@@ -272,15 +279,39 @@ def run(args, vision, observe=None, title=PREVIEW, prefix="stack"):
                 print(f"pixel: {u} {v}", flush=True)
 
         cv2.setMouseCallback(title, print_pixel)
+        last_sequence = -1
+        waiting_since = time.monotonic()
+        last_latency_log = 0.0
         while True:
-            ok, frame = capture.read()
-            if not ok:
-                raise ValueError("无法读取相机 2 画面")
-            captured_at = time.monotonic()
+            if latest:
+                frame, sequence, capture_status, captured_at = capture.timed_snapshot()
+                if capture_status.startswith("错误："):
+                    raise ValueError(capture_status)
+                if frame is None or sequence == last_sequence:
+                    if time.monotonic() - waiting_since > 5:
+                        raise ValueError("超过 5 秒没有新画面，请检查相机 2")
+                    time.sleep(0.005)
+                    continue
+                skipped = max(0, sequence - last_sequence - 1) if last_sequence >= 0 else 0
+                last_sequence = sequence
+            else:
+                ok, frame = capture.read()
+                if not ok:
+                    raise ValueError("无法读取相机 2 画面")
+                captured_at = time.monotonic()
+            waiting_since = time.monotonic()
+            detect_started = time.monotonic()
             status, result = vision.detect(frame)
             if observe is not None:
                 status = observe(status, result, captured_at)
-            cv2.imshow(title, vision.annotate(frame, status, result))
+            display = vision.annotate(frame, status, result)
+            now = time.monotonic()
+            if latest and now - last_latency_log >= 5:
+                print(f"LATENCY capture_to_display={1000*(now-captured_at):.0f}ms "
+                      f"detect_and_annotate={1000*(now-detect_started):.0f}ms "
+                      f"skipped_frames={skipped} {capture_status}", flush=True)
+                last_latency_log = now
+            cv2.imshow(title, display)
             key = cv2.waitKey(1) & 0xff
             if key in (ord("q"), 27):
                 break
@@ -289,7 +320,11 @@ def run(args, vision, observe=None, title=PREVIEW, prefix="stack"):
                 write_image(path, frame)
                 print(path.resolve(), flush=True)
     finally:
-        capture.release()
+        if latest:
+            capture.stop_event.set()
+            capture.thread.join(timeout=2)
+        else:
+            capture.release()
         cv2.destroyAllWindows()
 
 

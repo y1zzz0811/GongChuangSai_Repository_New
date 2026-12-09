@@ -20,9 +20,16 @@
 /* C5.1 wiring reference by M1..M4, retained underneath the C5.2 logical map. */
 #define CHASSIS_DIRECTION_BASE      {1U, 0U, 0U, 1U}
 #define CHASSIS_FORE_AFT_REVERSED     1U /* User's joint hardware test, 2026-10-29. */
-#define CHASSIS_DEFAULT_LINEAR_RPM 150U /* Forward/backward and lateral translation. */
-#define CHASSIS_DEFAULT_TURN_RPM   150U /* In-place turns; wheel RPM, not body deg/s. */
-#define CHASSIS_MAX_RPM             300U
+#define CHASSIS_DEFAULT_LINEAR_RPM 250U /* Forward/backward and lateral translation. */
+#define CHASSIS_DEFAULT_TURN_RPM   250U /* In-place turns; wheel RPM, not body deg/s. */
+#define CHASSIS_MAX_RPM             500U
+#define CHASSIS_VISION_FINE_RPM     20U
+#define CHASSIS_VISION_COARSE_RPM   30U
+#define CHASSIS_VISION_FINE_MM      10U
+#define CHASSIS_VISION_FORWARD_MAX_MM 80U
+#if CHASSIS_VISION_FINE_RPM < 1U || CHASSIS_VISION_COARSE_RPM < CHASSIS_VISION_FINE_RPM || CHASSIS_VISION_COARSE_RPM > CHASSIS_MAX_RPM
+#error Invalid chassis visual correction speeds
+#endif
 #define CHASSIS_ACCELERATION        10U /* Emm 0..255 level, NOT RPM/s; preserve A4. */
 #define CHASSIS_STRAIGHT_SCALE    1000U /* permille: 1000 = 1.000 */
 #define CHASSIS_TURN_SCALE        1000U

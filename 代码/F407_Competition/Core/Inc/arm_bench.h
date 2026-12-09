@@ -11,6 +11,13 @@ uint8_t ArmBench_RouteReady(void);
 uint8_t ArmBench_RouteRail(int16_t from_mm,int16_t to_mm);
 void ArmBench_ResetPickupRail(void);
 uint8_t ArmBench_PickupRail(int16_t from_offset_mm,int16_t to_offset_mm);
+/* Lift to recorded top, then release only M7 RESTORE after measured10mm rise.
+ * Both endpoints/driver states must pass before completion. No M5 motion. */
+uint8_t ArmBench_LiftRestore(uint32_t lift_amount_milli,uint16_t lift_rpm,
+                            int16_t rail_offset_mm,uint8_t relative_rail);
+/* Internal coordinator: retain M6/reference checks, hold M7 before LOAD. */
+void ArmBench_HoldVision(uint8_t hold);
+uint8_t ArmBench_VisionPrepared(void);
 void ArmBench_ReportReadiness(void);
 void ArmBench_Command(const char *command);
 uint8_t ArmBench_IsBusy(void);

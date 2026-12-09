@@ -8,7 +8,8 @@
 static UART_HandleTypeDef *console;
 static struct { volatile uint16_t head,tail; uint8_t data[512]; } rx;
 static uint8_t byte,line_len,discard;
-static volatile uint8_t urgent,error;
+static volatile uint8_t urgent,error,rearm;
+static uint32_t retry_at;
 static char line[160];
 static uint8_t telemetry;
 uint8_t AppConsole_Telemetry(void) { return telemetry; }
@@ -92,8 +93,9 @@ void App_Log(const char *fmt,...) {
 }
 void AppConsole_Init(UART_HandleTypeDef *uart) {
   telemetry=1U;
-  console=uart; memset(&rx,0,sizeof(rx)); urgent=error=line_len=discard=0U;
-  if (HAL_UART_Receive_IT(console,&byte,1U)!=HAL_OK) error=1U;
+  console=uart; memset(&rx,0,sizeof(rx)); urgent=error=rearm=line_len=discard=0U;
+  retry_at=HAL_GetTick();
+  if (HAL_UART_Receive_IT(console,&byte,1U)!=HAL_OK) error=rearm=1U;
 }
 void AppConsole_ClearInput(void) { rx.tail=rx.head; line_len=discard=0U; }
 uint8_t AppConsole_StopPending(void) { return (uint8_t)(urgent || error); }
@@ -103,13 +105,12 @@ void HAL_UART_RxCpltCallback(UART_HandleTypeDef *u) {
     if (byte=='!' || byte==3U) urgent=1U;
     else if (next==rx.tail) error=1U;
     else { rx.data[rx.head]=byte; __DMB(); rx.head=next; }
-    if (HAL_UART_Receive_IT(console,&byte,1U)!=HAL_OK) error=1U;
+    if (HAL_UART_Receive_IT(console,&byte,1U)!=HAL_OK) error=rearm=1U;
   } else { MotorBench_OnRx(u); ArmBench_OnRx(u); QrBridge_OnRx(u); }
 }
 void HAL_UART_ErrorCallback(UART_HandleTypeDef *u) {
   if (u==console) {
-    error=1U; (void)HAL_UART_AbortReceive(u);
-    if (HAL_UART_Receive_IT(u,&byte,1U)!=HAL_OK) error=1U;
+    error=rearm=1U;
   } else { MotorBench_OnError(u); ArmBench_OnError(u); QrBridge_OnError(u); }
 }
 void AppConsole_Poll(void) {
@@ -117,6 +118,15 @@ void AppConsole_Poll(void) {
   if (urgent || error) {
     uint8_t bad=error; urgent=error=0U; AppConsole_ClearInput();
     Competition_Stop(bad?"console RX error/overflow":"immediate stop",bad); return;
+  }
+  if (rearm && (int32_t)(HAL_GetTick()-retry_at)>=0) {
+    /* Service after the IRQ has finished its HAL error handling and after
+       the stop was sent. A failed re-arm must be retried without a reboot. */
+    retry_at=HAL_GetTick()+50U;
+    rearm=0U;
+    if (HAL_UART_AbortReceive(console)!=HAL_OK || HAL_UART_Receive_IT(console,&byte,1U)!=HAL_OK)
+      rearm=1U;
+    return;
   }
   while (budget-- && rx.tail!=rx.head) {
     uint8_t c=rx.data[rx.tail]; __DMB(); rx.tail=(uint16_t)((rx.tail+1U)&511U);

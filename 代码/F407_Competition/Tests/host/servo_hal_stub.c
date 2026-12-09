@@ -1,6 +1,17 @@
 #include "stm32f4xx_hal.h"
 #include <assert.h>
 #include "servo_config.h"
+#include "light_ws2812.h"
+int light_test_init_fail,light_test_start_fail;
+unsigned light_test_starts,light_test_stops;
+const uint32_t *light_test_buffer;
+uint16_t light_test_count;
+bool Light_PortInit(void) { return !light_test_init_fail; }
+bool Light_PortStart(const uint32_t *words,uint16_t count) {
+  light_test_buffer=words; light_test_count=count; ++light_test_starts;
+  return !light_test_start_fail;
+}
+void Light_PortStop(void) { ++light_test_stops; }
 void ServoTest_SetCompare(TIM_HandleTypeDef *t,uint32_t channel,uint32_t us) {
   assert(t && (channel==TIM_CHANNEL_1 || channel==TIM_CHANNEL_2));
   /* Independent measured boundary: observe EVERY compare write, not only

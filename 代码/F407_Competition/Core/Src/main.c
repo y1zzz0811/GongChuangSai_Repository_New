@@ -12,6 +12,7 @@
 #include "competition.h"
 #include "qr_bridge.h"
 #include "servo.h"
+#include "imu.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -36,6 +37,7 @@ UART_HandleTypeDef huart6;
 UART_HandleTypeDef huart3;
 UART_HandleTypeDef huart5;
 TIM_HandleTypeDef htim4;
+I2C_HandleTypeDef hi2c1;
 
 /* USER CODE BEGIN PV */
 
@@ -50,6 +52,7 @@ static void MX_USART6_UART_Init(void);
 static void MX_USART3_UART_Init(void);
 static void MX_UART5_Init(void);
 static void MX_TIM4_Init(void);
+static uint8_t MX_I2C1_Init(void);
 void HAL_TIM_MspPostInit(TIM_HandleTypeDef *timer);
 /* USER CODE BEGIN PFP */
 
@@ -97,6 +100,8 @@ int main(void)
   MX_TIM4_Init();
   /* USER CODE BEGIN 2 */
   Competition_Init(&huart1,&huart2,&huart6);
+  uint8_t imu_ready=MX_I2C1_Init();
+  Imu_Init(&hi2c1,imu_ready);
   QrBridge_Init(&huart5,&huart3);
   Servo_Init(&htim4);
   /* USER CODE END 2 */
@@ -226,8 +231,21 @@ static void MX_USART2_UART_Init(void)
 
 /**
   * @brief I2C1 Initialization Function
-  * @retval None
+  * @retval 1 when the peripheral starts. The competition loop still runs on failure.
   */
+static uint8_t MX_I2C1_Init(void)
+{
+  hi2c1.Instance=I2C1;
+  hi2c1.Init.ClockSpeed=100000U;
+  hi2c1.Init.DutyCycle=I2C_DUTYCYCLE_2;
+  hi2c1.Init.OwnAddress1=0U;
+  hi2c1.Init.AddressingMode=I2C_ADDRESSINGMODE_7BIT;
+  hi2c1.Init.DualAddressMode=I2C_DUALADDRESS_DISABLE;
+  hi2c1.Init.OwnAddress2=0U;
+  hi2c1.Init.GeneralCallMode=I2C_GENERALCALL_DISABLE;
+  hi2c1.Init.NoStretchMode=I2C_NOSTRETCH_DISABLE;
+  return (uint8_t)(HAL_I2C_Init(&hi2c1)==HAL_OK);
+}
 
 /**
   * @brief GPIO Initialization Function

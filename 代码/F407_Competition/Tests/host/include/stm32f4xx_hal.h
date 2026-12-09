@@ -1,10 +1,22 @@
 #ifndef STM32F4XX_HAL_H
 #define STM32F4XX_HAL_H
+#define LIGHT_HOST_TEST 1
 #include <stdint.h>
 #include <stddef.h>
-typedef enum { HAL_OK=0, HAL_ERROR=1 } HAL_StatusTypeDef;
+typedef enum { HAL_OK=0, HAL_ERROR=1, HAL_BUSY=2 } HAL_StatusTypeDef;
 typedef struct { int id; uint8_t *rx; } UART_HandleTypeDef;
 typedef struct { int id; } I2C_HandleTypeDef;
+#define HAL_I2C_STATE_READY 0U
+#define I2C_FLAG_BUSY 1U
+#define I2C_MEMADD_SIZE_8BIT 1U
+#define __HAL_I2C_GET_FLAG(i2c,flag) ImuTest_BusBusy(i2c)
+uint8_t ImuTest_BusBusy(I2C_HandleTypeDef *);
+uint32_t HAL_I2C_GetState(I2C_HandleTypeDef *);
+HAL_StatusTypeDef HAL_I2C_Init(I2C_HandleTypeDef *);
+HAL_StatusTypeDef HAL_I2C_DeInit(I2C_HandleTypeDef *);
+HAL_StatusTypeDef HAL_I2C_Mem_Read_IT(I2C_HandleTypeDef *,uint16_t,uint16_t,uint16_t,uint8_t *,uint16_t);
+void HAL_I2C_MemRxCpltCallback(I2C_HandleTypeDef *);
+void HAL_I2C_ErrorCallback(I2C_HandleTypeDef *);
 typedef struct { uint32_t Prescaler,Period; } TIM_Base_InitTypeDef;
 typedef struct { TIM_Base_InitTypeDef Init; uint32_t compare[2],started,events; } TIM_HandleTypeDef;
 #define TIM_CHANNEL_1 0U

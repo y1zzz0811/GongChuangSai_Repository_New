@@ -28,11 +28,14 @@ void Mission_Init(void);
 /* Register only while not running. Null registration disconnects all services. */
 uint8_t Mission_RegisterPorts(const MissionPorts *);
 uint8_t Mission_ParseCode(const char *,MissionCode *);
-/* Called by real QR service only in READ_QR. Rejects malformed/new late codes. */
+/* Accepts one validated task in READ_QR. Rejects malformed or late codes. */
 uint8_t Mission_AcceptCode(const char *);
 uint8_t Mission_Start(void);
 /* Explicit commissioning time limits, with a separate budget per request. */
 uint8_t Mission_StartCommissioning(uint32_t total_ms,uint32_t request_ms);
+/* Exclude only passive vision/QR waiting from total and per-request budgets.
+ * Wall-clock elapsed reporting remains unchanged. Never pauses readiness. */
+void Mission_SetVisionWaiting(uint8_t waiting);
 void Mission_Poll(void);
 void Mission_Stop(uint8_t fault);
 void Mission_Reset(void);

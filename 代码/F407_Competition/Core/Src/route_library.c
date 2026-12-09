@@ -31,6 +31,12 @@ enum { PARAMS(ENUM) P_COUNT };
 static const struct { const char *name,*macro; uint32_t initial,min,max; uint8_t unit; } params[]={PARAMS(META)};
 #undef META
 static uint32_t values[P_COUNT];
+enum { NAV_RIGHT_X, NAV_SCAN_Y, NAV_TOP_Y, NAV_RAW_X, NAV_RAW_Y, NAV_ROUGH_MAIN,
+       NAV_LOWER_Y, NAV_LEFT_X, NAV_TEMP_TURN_X, NAV_TEMP_X, NAV_TEMP_Y,
+       NAV_HOME1_X, NAV_HOME2_X, NAV_RETURN1_Y, NAV_RETURN2_Y, NAV_COUNT };
+static const uint16_t nav_defaults[NAV_COUNT]=ROUTE_NAV_DEFAULTS;
+static uint16_t nav[NAV_COUNT];
+#define HOME2_Y 2250
 _Static_assert(P_COUNT<255,"Too many named route parameters");
 /* EDITABLE LIBRARIES. One level of route -> segment references; no recursive
  * calls, heap or script parser. All actions use named parameters above. */
@@ -47,6 +53,18 @@ static const Entry to_temp[]={MOVE(BACKWARD,ROUGH_EXIT,DRIVE_RPM),MOVE(LEFT,TEMP
 static const Entry to_home[]={MOVE(TURN_LEFT,HOME_TURN,TURN_RPM),MOVE(LEFT,HOME_OFFSET,DRIVE_RPM),
   MOVE(FORWARD,HOME_GO,DRIVE_RPM),MOVE(RIGHT,HOME_CROSS,DRIVE_RPM),
   MOVE(FORWARD,HOME_ENTRY,DRIVE_RPM),MOVE(RIGHT,HOME_SHIFT,DRIVE_RPM)};
+/* C5.2 LEFT/RIGHT select the longitudinal wheel pattern. Station poses
+ * stay identical to the original tables, including the QR approach. */
+static const Entry to_raw_longitudinal[]={MOVE(TURN_LEFT,TEMP_TURN,TURN_RPM),
+  MOVE(LEFT,SCAN_BACK,DRIVE_RPM),MOVE(TURN_RIGHT,TEMP_TURN,TURN_RPM),
+  MOVE(RIGHT,RAW_SHIFT,DRIVE_RPM),EVENT(RAW,RAW_LOAD)};
+static const Entry to_rough_longitudinal[]={MOVE(TURN_RIGHT,TEMP_TURN,TURN_RPM),
+  MOVE(LEFT,ROUGH_GO,DRIVE_RPM),MOVE(TURN_RIGHT,TEMP_TURN,TURN_RPM),EVENT(WORK,ROUGH_TRANSFER)};
+static const Entry to_temp_longitudinal[]={MOVE(BACKWARD,ROUGH_EXIT,DRIVE_RPM),MOVE(LEFT,TEMP_SHIFT,DRIVE_RPM),
+  MOVE(TURN_RIGHT,TEMP_TURN,TURN_RPM),MOVE(LEFT,TEMP_GO,DRIVE_RPM),MOVE(FORWARD,TEMP_OFFSET,DRIVE_RPM),EVENT(TEMP,TEMP_UNLOAD)};
+static const Entry to_home_longitudinal[]={MOVE(BACKWARD,HOME_OFFSET,DRIVE_RPM),MOVE(LEFT,HOME_GO,DRIVE_RPM),
+  MOVE(TURN_LEFT,HOME_TURN,TURN_RPM),MOVE(RIGHT,HOME_CROSS,DRIVE_RPM),
+  MOVE(FORWARD,HOME_ENTRY,DRIVE_RPM),MOVE(RIGHT,HOME_SHIFT,DRIVE_RPM)};
 #define ARRAY(a) a,(uint8_t)(sizeof(a)/sizeof((a)[0]))
 #ifdef ROUTE_LIBRARY_TEST
 static const Entry bad_nav[]={{R_FORWARD,P_ARM_TURN,P_DRIVE_RPM,0,0}},bad_work[]={EVENT(WORK,99)};
@@ -61,6 +79,19 @@ static const struct { const Entry *steps; uint8_t count; const char *name; uint8
   ,{ARRAY(bad_nav),"bad_nav",START_DOWN,HOME_UP},{ARRAY(bad_work),"bad_work",START_DOWN,HOME_UP}
 #endif
 };
+static const Entry *SegmentSteps(uint8_t id,uint8_t segment,uint8_t *count) {
+  static const struct { const Entry *steps; uint8_t count; } longitudinal[]={
+    {ARRAY(to_scan)},{ARRAY(to_raw_longitudinal)},{ARRAY(to_rough_longitudinal)},
+    {ARRAY(to_temp_longitudinal)},{ARRAY(to_home_longitudinal)}
+  };
+  if (id==1U && segment<sizeof(longitudinal)/sizeof(longitudinal[0]) &&
+      values[P_ROUGH_TURN]==180U && values[P_TEMP_TURN]==90U && values[P_HOME_TURN]==90U) {
+    *count=longitudinal[segment].count;
+    return longitudinal[segment].steps;
+  }
+  *count=segments[segment].count;
+  return segments[segment].steps;
+}
 /* Add a path by adding its segment list and directory row. No executor change.
  * Segment contracts are measured start/end poses; sharing does NOT prove fit. */
 #ifdef ROUTE_LIBRARY_TEST
@@ -98,18 +129,31 @@ static const char *const units[]={"mm","deg","rpm(0=inherit)","deg","mm"};
 static const char *const actions[]={"forward","backward","left","right","turn-left","turn-right","scan","raw-wait","rough","temp"};
 static uint8_t PathIndex(uint8_t id) { unsigned i; for(i=0;i<N(paths);++i) if(paths[i].id==id) return (uint8_t)i; return 255; }
 static uint8_t GroupIndex(uint8_t id) { unsigned i; for(i=0;i<N(groups);++i) if(groups[i].id==id) return (uint8_t)i; return 255; }
-void RouteLibrary_Init(void) { unsigned i; for(i=0;i<P_COUNT;++i) values[i]=params[i].initial; }
+static void ResetParameters(void) {
+  for(unsigned i=0;i<P_COUNT;++i) values[i]=params[i].initial;
+}
+void RouteLibrary_Init(void) {
+  ResetParameters();
+  memcpy(nav,nav_defaults,sizeof(nav));
+}
 uint8_t RouteLibrary_Count(uint8_t id) {
   unsigned total=0,i; uint8_t p=PathIndex(id); if(p==255) return 0;
-  for(i=0;i<paths[p].count;++i) { uint8_t s=paths[p].segments[i]; if(s>=N(segments)) return 0; total+=segments[s].count; }
+  for(i=0;i<paths[p].count;++i) {
+    uint8_t s=paths[p].segments[i],count;
+    if(s>=N(segments)) return 0;
+    (void)SegmentSteps(id,s,&count);
+    total+=count;
+  }
   return total && total<=255U?(uint8_t)total:0;
 }
 uint8_t RouteLibrary_Step(uint8_t id,uint8_t index,RouteStep *out) {
   unsigned i; uint8_t p=PathIndex(id); if(p==255 || !out) return 0;
   for(i=0;i<paths[p].count;++i) {
-    uint8_t s=paths[p].segments[i]; const Entry *e; if(s>=N(segments)) return 0;
-    if(index>=segments[s].count) { index-=segments[s].count; continue; }
-    e=&segments[s].steps[index];
+    uint8_t s=paths[p].segments[i],count;
+    if(s>=N(segments)) return 0;
+    const Entry *steps=SegmentSteps(id,s,&count);
+    if(index>=count) { index-=count; continue; }
+    const Entry *e=&steps[index];
     if(e->action>R_TEMP || (e->param!=255 && e->param>=P_COUNT) || (e->speed!=255 && e->speed>=P_COUNT)) return 0;
     if(e->action<=R_TURN_RIGHT && (e->param==255 || params[e->param].unit!=(e->action<R_TURN_LEFT?0:1))) return 0;
     if(e->speed!=255 && params[e->speed].unit!=2) return 0;
@@ -128,71 +172,143 @@ uint8_t RouteLibrary_Work(uint8_t id,uint8_t index,RouteWorkStep *out) {
   out->amount=e->param==255?0:values[e->param]; out->rpm=e->speed==255?0:(uint16_t)values[e->speed];
   out->axis=e->axis; out->negative=e->negative; out->claw=e->claw; return 1;
 }
-/* Route 2 has its own fixed work/turn poses; route1 geometry stays unchanged.
- * Movement tables contain no station actions: the scheduler owns those. */
-typedef struct { uint8_t action,flags; uint16_t value; } LegEntry;
-#define NAV(a,v) {R_##a,0U,v}
-static const LegEntry route2_to_scan[]={NAV(RIGHT,RP_CENTER),{R_FORWARD,R_CLEAR_QR,RP_SCAN_GO}};
-static const LegEntry route2_to_raw[]={NAV(BACKWARD,RP_SCAN_BACK),NAV(RIGHT,RP_RAW_SHIFT),
-  NAV(BACKWARD,ROUTE1_TOP_Y-ROUTE2_RAW_Y)};
-static const LegEntry route2_to_rough[]={NAV(FORWARD,ROUTE1_TOP_Y-ROUTE2_RAW_Y),
-  NAV(FORWARD,ROUTE2_ROUGH_TURN_Y-ROUTE1_TOP_Y),NAV(TURN_RIGHT,180U),
-  NAV(BACKWARD,ROUTE2_ROUGH_Y-ROUTE2_ROUGH_TURN_Y)};
-static const LegEntry route2_to_temp[]={NAV(FORWARD,ROUTE2_ROUGH_Y-ROUTE2_LOWER_Y),
-  NAV(LEFT,RP_TEMP_SHIFT),NAV(FORWARD,ROUTE2_LOWER_Y-ROUTE1_SCAN_Y),
-  NAV(RIGHT,ROUTE2_TEMP_TURN_X-ROUTE1_LEFT_X),NAV(TURN_RIGHT,90U),
-  NAV(BACKWARD,ROUTE2_TEMP_TURN_X-ROUTE2_TEMP_X)};
-static const LegEntry route2_back_to_raw[]={NAV(FORWARD,ROUTE2_TEMP_TURN_X-ROUTE2_TEMP_X),
-  NAV(TURN_RIGHT,90U),NAV(RIGHT,ROUTE2_TEMP_TURN_X-ROUTE1_LEFT_X),
-  NAV(BACKWARD,RP_SCAN_BACK),NAV(LEFT,RP_TEMP_SHIFT),NAV(BACKWARD,ROUTE1_TOP_Y-ROUTE2_RAW_Y)};
-static const LegEntry route2_to_home[]={NAV(FORWARD,ROUTE2_TEMP_TURN_X-ROUTE2_TEMP_X),
-  NAV(TURN_LEFT,90U),NAV(LEFT,ROUTE2_TEMP_TURN_X-ROUTE1_LEFT_X),
-  NAV(FORWARD,RP_HOME_GO),NAV(RIGHT,RP_HOME_CROSS),NAV(FORWARD,RP_HOME_ENTRY),NAV(RIGHT,RP_HOME_SHIFT)};
-#undef NAV
-/* Station events belong to the mission scheduler. A leg is keyed by both endpoint poses. */
-static const LegEntry *Leg(RouteStation from,RouteStation to,uint8_t *count) {
-  static const struct { const LegEntry *steps; uint8_t count; RouteStation from,to; } legs[]={
-    {ARRAY(route2_to_scan),ROUTE_START,ROUTE_SCAN},
-    {ARRAY(route2_to_raw),ROUTE_SCAN,ROUTE_RAW},
-    {ARRAY(route2_to_rough),ROUTE_RAW,ROUTE_ROUGH},
-    {ARRAY(route2_to_temp),ROUTE_ROUGH,ROUTE_TEMP},
-    {ARRAY(route2_back_to_raw),ROUTE_TEMP,ROUTE_RAW},
-    {ARRAY(route2_to_home),ROUTE_TEMP,ROUTE_HOME}
-  };
-  unsigned i;
-  for(i=0;i<N(legs);++i) if(legs[i].from==from && legs[i].to==to) {
-    *count=legs[i].count;
-    return legs[i].steps;
+/* Coordinates join the fixed mission topology by construction. Validate signed
+ * lengths before committing RAM, independently of the map's scoring overlay. */
+typedef struct { int value; uint8_t action,flags; } NavStep;
+static const struct { RouteStation from,to; } nav_legs[]={
+  {ROUTE_START,ROUTE_SCAN},{ROUTE_START2,ROUTE_SCAN},{ROUTE_SCAN,ROUTE_RAW},
+  {ROUTE_RAW,ROUTE_ROUGH},{ROUTE_ROUGH,ROUTE_TEMP},{ROUTE_TEMP,ROUTE_RAW},
+  {ROUTE_TEMP,ROUTE_HOME},{ROUTE_TEMP,ROUTE_HOME2}
+};
+#define NAV(a,v) {v,R_##a,0U}
+#define STEPS(...) do { const NavStep steps[]={__VA_ARGS__}; memcpy(out,steps,sizeof(steps)); return N(steps); } while(0)
+/* At E the body is already facing right. Replace the out-and-back via
+ * the old turn point with the signed net move along X. Keep the two moves
+ * for edited maps whose nonzero net distance is below the 10 mm minimum. */
+static uint8_t TempApproach(const uint16_t *p,uint8_t leaving,NavStep *out) {
+  const int from=leaving?p[NAV_TEMP_X]:p[NAV_LEFT_X];
+  const int to=leaving?p[NAV_LEFT_X]:p[NAV_TEMP_X];
+  const int distance=to-from;
+  if (!distance) return 0U;
+  if (distance>=10 || distance<=-10) {
+    *out=distance>0?(NavStep)NAV(FORWARD,distance):(NavStep)NAV(BACKWARD,-distance);
+    return 1U;
   }
-  *count=0U;
-  return NULL;
+  const int waypoint=p[NAV_TEMP_TURN_X];
+  STEPS(NAV(FORWARD,waypoint-from),NAV(BACKWARD,waypoint-to));
 }
-uint8_t RouteLibrary_LegCount(RouteStation from,RouteStation to) {
-  uint8_t count;
-  (void)Leg(from,to,&count);
+/* Offset is in the departure vehicle frame. Rejoin the next calibrated
+ * course waypoint by extending or shortening its approach translations. */
+static uint8_t BuildLeg(const uint16_t *p, RouteStation from, RouteStation to,
+                       int right_mm,int forward_mm,NavStep *out) {
+  const int right=p[NAV_RIGHT_X],scan=p[NAV_SCAN_Y],top=p[NAV_TOP_Y];
+  const int pad=top-p[NAV_RAW_Y],rough=top+p[NAV_ROUGH_MAIN]+pad,lower=p[NAV_LOWER_Y];
+  const int center_offset=(int)ROUTE1_CENTER_X-p[NAV_RAW_X]+right_mm;
+  const int left=p[NAV_LEFT_X],temp_y=p[NAV_TEMP_Y];
+  const int home1=p[NAV_HOME1_X],home2=p[NAV_HOME2_X];
+  const int return1=p[NAV_RETURN1_Y],return2=p[NAV_RETURN2_Y];
+  if (from==ROUTE_START && to==ROUTE_SCAN) STEPS(NAV(RIGHT,home1-right),{scan-(int)ROUTE1_START_Y,R_FORWARD,R_CLEAR_QR});
+  if (from==ROUTE_START2 && to==ROUTE_SCAN) STEPS(NAV(RIGHT,home2-right),{HOME2_Y-scan,R_BACKWARD,R_CLEAR_QR});
+  if (from==ROUTE_SCAN && to==ROUTE_RAW) STEPS(NAV(TURN_LEFT,90),NAV(LEFT,scan-top),NAV(TURN_RIGHT,90),
+    NAV(RIGHT,right-p[NAV_RAW_X]),NAV(BACKWARD,pad));
+  if (from==ROUTE_RAW && to==ROUTE_ROUGH) {
+    /* The C5.2 LEFT action drives the legacy longitudinal wheel pattern.
+       After a right turn from the raw station it follows the central lane. */
+    const NavStep run[]={NAV(TURN_RIGHT,90),NAV(LEFT,p[NAV_ROUGH_MAIN]),
+      {90,R_TURN_RIGHT,R_HEADING_ROUGH_APPROACH},NAV(BACKWARD,pad)};
+    unsigned n=0U;
+    int exit_mm=pad-forward_mm;
+    if (exit_mm) out[n++]=exit_mm<0 && forward_mm && pad>0?
+      (NavStep)NAV(BACKWARD,-exit_mm):(NavStep)NAV(FORWARD,exit_mm);
+    if (center_offset) out[n++]=center_offset>0?(NavStep)NAV(LEFT,center_offset):(NavStep)NAV(RIGHT,-center_offset);
+    memcpy(out+n,run,sizeof(run));
+    return (uint8_t)(n+N(run));
+  }
+  if (from==ROUTE_ROUGH && to==ROUTE_TEMP) {
+    int lane_y=rough==lower?lower-forward_mm:lower;
+    const NavStep lane[]={NAV(LEFT,(int)ROUTE1_CENTER_X+right_mm-left),NAV(TURN_RIGHT,90),NAV(LEFT,lane_y-temp_y)};
+    unsigned n=0U;
+    int exit_mm=rough-lane_y-forward_mm;
+    if (exit_mm) out[n++]=exit_mm<0 && forward_mm && rough>=lower?
+      (NavStep)NAV(BACKWARD,-exit_mm):(NavStep)NAV(FORWARD,exit_mm);
+    memcpy(out+n,lane,sizeof(lane));
+    n+=N(lane);
+    return (uint8_t)(n+TempApproach(p,0U,out+n));
+  }
+  if (from==ROUTE_TEMP) {
+    int local_x=left,local_y=temp_y+right_mm;
+    uint8_t n=0U;
+    if (left==p[NAV_TEMP_X]) local_x+=forward_mm;
+    else if (forward_mm) {
+      int join=left-p[NAV_TEMP_X]-forward_mm;
+      if (join) out[n++]=join>0?(NavStep)NAV(FORWARD,join):(NavStep)NAV(BACKWARD,-join);
+    } else n=TempApproach(p,1U,out);
+    out+=n;
+    if (to==ROUTE_RAW) {
+      const NavStep lane[]={NAV(LEFT,local_y-top),NAV(TURN_RIGHT,90),NAV(LEFT,p[NAV_RAW_X]-local_x),NAV(BACKWARD,pad)};
+      memcpy(out,lane,sizeof(lane));
+      return (uint8_t)(n+N(lane));
+    }
+    if (to==ROUTE_HOME || to==ROUTE_HOME2) {
+      uint8_t second=to==ROUTE_HOME2;
+      const NavStep lane[]={
+        {second?return2-local_y:local_y-return1,second?R_RIGHT:R_LEFT,0U},
+        NAV(TURN_LEFT,90),NAV(RIGHT,right-local_x),
+        {second?HOME2_Y-return2:return1-(int)ROUTE1_START_Y,second?R_BACKWARD:R_FORWARD,0U},
+        NAV(RIGHT,(second?home2:home1)-right)};
+      memcpy(out,lane,sizeof(lane));
+      return (uint8_t)(n+N(lane));
+    }
+  }
+  return 0U;
+}
+#undef STEPS
+#undef NAV
+static uint8_t ValidNavStep(const NavStep *s,int minimum) {
+  return s->action<R_TURN_LEFT ? s->value>=minimum && s->value<=3000 : s->value>=1 && s->value<=360;
+}
+static uint8_t ValidNav(const uint16_t *p) {
+  NavStep steps[ROUTE_LEG_MAX_STEPS];
+  if ((int)p[NAV_RIGHT_X]-p[NAV_RAW_X]<10) return 0U;
+  for(unsigned leg=0;leg<N(nav_legs);++leg) {
+    uint8_t n=BuildLeg(p,nav_legs[leg].from,nav_legs[leg].to,0,0,steps);
+    if (!n) return 0U;
+    for(unsigned i=0;i<n;++i) if(!ValidNavStep(&steps[i],10)) return 0U;
+  }
+  return 1U;
+}
+uint8_t RouteLibrary_PlanLeg(RouteStation from,RouteStation to,int16_t right_mm,int16_t forward_mm,
+                             RouteStep out[ROUTE_LEG_MAX_STEPS]) {
+  NavStep steps[ROUTE_LEG_MAX_STEPS];
+  uint8_t count=BuildLeg(nav,from,to,right_mm,forward_mm,steps);
+  int minimum=right_mm || forward_mm?1:10;
+  for (uint8_t i=0U;i<count;++i) {
+    const NavStep *s=&steps[i];
+    if (!ValidNavStep(s,minimum)) return 0U;
+    out[i]=(RouteStep){(uint16_t)s->value,(uint16_t)values[s->action<R_TURN_LEFT?P_DRIVE_RPM:P_TURN_RPM],s->action,0U,s->flags};
+  }
   return count;
 }
+uint8_t RouteLibrary_LegCount(RouteStation from,RouteStation to) {
+  NavStep steps[ROUTE_LEG_MAX_STEPS];
+  return BuildLeg(nav,from,to,0,0,steps);
+}
 uint8_t RouteLibrary_LegStep(RouteStation from,RouteStation to,uint8_t index,RouteStep *out) {
-  uint8_t count;
-  const LegEntry *leg=Leg(from,to,&count);
-  if(!out || index>=count) return 0U;
-  const LegEntry *e=&leg[index];
-  if(e->action>R_TURN_RIGHT || e->value<(e->action<R_TURN_LEFT?10U:1U) ||
-      e->value>(e->action<R_TURN_LEFT?3000U:360U)) return 0U;
-  *out=(RouteStep){e->value,(uint16_t)values[e->action<R_TURN_LEFT?P_DRIVE_RPM:P_TURN_RPM],e->action,0U,e->flags};
+  RouteStep steps[ROUTE_LEG_MAX_STEPS];
+  if (!out || index>=RouteLibrary_PlanLeg(from,to,0,0,steps)) return 0U;
+  *out=steps[index];
   return 1U;
 }
 uint8_t RouteLibrary_Route2Ready(void) {
-  unsigned i;
-  RouteStep step;
-  /* Route2 uses the design's fixed station poses and coarse offsets. Changes
-   * to route1-only geometry require revisiting the route2 envelope first. */
-  for(i=P_CENTER;i<=P_HOME_SHIFT;++i) if(values[i]!=params[i].initial) return 0U;
-  for(RouteStation from=ROUTE_START;from<=ROUTE_HOME;++from)
-    for(RouteStation to=ROUTE_START;to<=ROUTE_HOME;++to)
-      for(i=0;i<RouteLibrary_LegCount(from,to);++i)
-        if(!RouteLibrary_LegStep(from,to,(uint8_t)i,&step)) return 0U;
-  return (uint8_t)(values[P_ARM_TURN]==RP_ARM_TURN && RouteLibrary_Validate(1U));
+  return values[P_ARM_TRAY_PICK]>values[P_ARM_DROP] && ValidNav(nav);
+}
+void RouteLibrary_ReportNavigation(void) {
+  unsigned pad=nav[NAV_TOP_Y]-nav[NAV_RAW_Y], turn=nav[NAV_TOP_Y]+nav[NAV_ROUGH_MAIN], rough=turn+pad;
+  App_Log("@r2nav %u %u 180 %u %u %u %u %u %u\r\n",pad,(unsigned)nav[NAV_ROUGH_MAIN],pad,
+    rough-nav[NAV_LOWER_Y],(unsigned)nav[NAV_RAW_Y],turn,rough,(unsigned)nav[NAV_LOWER_Y]);
+  App_Print("@navcfg 6");
+  for (unsigned i=0;i<NAV_COUNT;++i) App_Log(" %u",(unsigned)nav[i]);
+  App_Print(" 0 0\r\n");
 }
 uint32_t RouteLibrary_StackDepth(void) {
   const uint32_t part_height=60000U; /* 60 mm in thousandths of a millimetre. */
@@ -279,6 +395,26 @@ static void Show(uint8_t id) {
 void RouteLibrary_Command(const char *command) {
   char line[96],*op,*a,*b,*extra; uint32_t v; unsigned i;
   if(!command || strlen(command)>=sizeof(line)) goto invalid;
+  if(!strcmp(command,"nav")) { RouteLibrary_ReportNavigation(); return; }
+  if(!strcmp(command,"nav reset")) {
+    memcpy(nav,nav_defaults,sizeof(nav)); RouteLibrary_ReportNavigation(); return;
+  }
+  if(!strncmp(command,"nav set ",8U)) {
+    uint16_t candidate[NAV_COUNT];
+    strcpy(line,command+8U);
+    for(i=0;i<NAV_COUNT;++i) {
+      char *field=strtok(i?NULL:line," ");
+      if(!App_ParseU32(field,1U,3000U,&v)) break;
+      candidate[i]=(uint16_t)v;
+    }
+    if(i!=NAV_COUNT || strtok(NULL," ") || !ValidNav(candidate)) {
+      App_Print("NAV REJECT: invalid value or leg length.\r\n"); return;
+    }
+    memcpy(nav,candidate,sizeof(nav));
+    RouteLibrary_ReportNavigation();
+    App_Print("NAV OK: map parameters applied to RAM.\r\n");
+    return;
+  }
   memcpy(line,command,strlen(command)+1); op=strtok(line," "); a=strtok(NULL," "); b=strtok(NULL," "); extra=strtok(NULL," ");
   if(!op) {
     for(i=0;i<N(paths);++i) App_Log("route %u %s (%u steps)\r\n",paths[i].id,paths[i].name,RouteLibrary_Count(paths[i].id));
@@ -290,7 +426,7 @@ void RouteLibrary_Command(const char *command) {
     for(i=0;i<P_COUNT;++i) App_Log("#define %s %luU\r\n",params[i].macro,(unsigned long)values[i]);
     return;
   }
-  if(!strcmp(op,"reset") && !a) { RouteLibrary_Init(); App_Print("Route defaults restored.\r\n"); return; }
+  if(!strcmp(op,"reset") && !a) { ResetParameters(); App_Print("Route defaults restored.\r\n"); return; }
   if(!strcmp(op,"set") && a && b && !extra) {
     for(i=0;i<P_COUNT;++i) if(!strcmp(a,params[i].name)) {
       if(params[i].unit>=3) { if(!ArmUnits_ParseMilli(b,&v)) goto invalid; }
@@ -299,5 +435,5 @@ void RouteLibrary_Command(const char *command) {
       values[i]=v; App_Log("RAM %s=",a); PrintValue(i); App_Log(" %s\r\n",units[params[i].unit]); return;
     }
   }
-invalid: App_Print("route [show [ID]|set NAME VALUE|reset|export|start ID|next|status|stop]\r\n");
+invalid: App_Print("route [show [ID]|set NAME VALUE|reset|export|nav [set VALUES|reset]|start ID|next|status|stop]\r\n");
 }

@@ -20,15 +20,27 @@
 #define ARM_M5_FIXED_TRAVEL_MILLI 90000U
 #define ARM_M6_FIXED_TRAVEL_MILLI 100000U
 #define ARM_M7_FIXED_TRAVEL_MILLI 50000U
-#define ARM_M5_MAX_RPM            150U
-#define ARM_M6_MAX_RPM            200U
-#define ARM_M7_MAX_RPM            200U
+#define ARM_M5_MAX_RPM            500U
+#define ARM_M6_MAX_RPM            500U
+#define ARM_M7_MAX_RPM            500U
 /* Power-on per-axis speeds. Omitted RPM arguments use these live settings.
  * Change macros once and rebuild for new defaults; speed commands edit RAM. */
 #define ARM_M5_DEFAULT_RPM        50U
-#define ARM_M6_DEFAULT_RPM        150U
+#define ARM_M6_DEFAULT_RPM        250U
 #define ARM_M7_DEFAULT_RPM        150U
-#define ARM_ACCELERATION         10U
+/* Fixed speed for visual corrections, saved-compensation application and
+ * return moves in both single-item tests and routes. Independent of RAM RPM. */
+#define ARM_M7_VISION_RPM         150U
+#if ARM_M7_VISION_RPM < 1U || ARM_M7_VISION_RPM > ARM_M7_MAX_RPM
+#error Invalid visual M7 speed
+#endif
+/* Per-axis Emm acceleration levels for position commands. */
+#define ARM_M5_ACCELERATION      10U
+#define ARM_M6_ACCELERATION     100U
+#define ARM_M7_ACCELERATION      50U
+#if ARM_M5_ACCELERATION > 255U || ARM_M6_ACCELERATION > 255U || ARM_M7_ACCELERATION > 255U
+#error Invalid arm Emm acceleration level
+#endif
 #define ARM_REPLY_TIMEOUT_MS     180U
 #define ARM_MAX_MOVE_TIME_MS     120000U
 #define ARM_POSITION_TOLERANCE   146U  /* encoder units, capped for small moves */
@@ -37,6 +49,9 @@
 #define ARM_ROUTE_STABLE_SPAN_UM  100U
 #define ARM_ROUTE_STABLE_MS      200U
 #define ARM_ROUTE_RECHECK_MS    1000U
+/* User-specified rise from THIS lift's measured start before restoring M7.
+ * Applies only to the dedicated upward-lift/rail-restore coordinator. */
+#define ARM_RESTORE_CLEARANCE_UM 10000U
 /* Start coordinates relative to the operator-recorded mechanical zero. */
 #define ARM_ROUTE_RAIL_MILLI     65000U
 /* Power-on physical calibration. M5/M6 retained from the user's verified setup.
@@ -52,7 +67,7 @@
 #define ARM_M5_POS_DIR            0U
 #define ARM_M6_CAL_PULSES         (ARM_M6_FULL_STEPS * ARM_M6_MICROSTEPS)
 #define ARM_M6_CAL_TRAVEL_MILLI   73000U
-#define ARM_M6_POS_DIR            1U  /* measured: UP=1, DOWN=0 */
+#define ARM_M6_POS_DIR            0U  /* revised mechanism: UP=0, DOWN=1 */
 #define ARM_M7_CAL_PULSES         (ARM_M7_FULL_STEPS * ARM_M7_MICROSTEPS)
 #define ARM_M7_CAL_TRAVEL_MILLI   62830U
 #define ARM_M7_POS_DIR            1U  /* measured: FORWARD=1, BACKWARD=0 (2026-11-02) */

@@ -8,13 +8,16 @@
 #include "route_library.h"
 #include "route2.h"
 #include "route_scene.h"
+#include "light_ws2812.h"
+#include "heading.h"
+#include "imu.h"
 #include <string.h>
 static uint8_t system_fault,propagated,handling,pending_route;
 static uint32_t handling_tick,live_tick,route2_tick;
 static UART_HandleTypeDef *chassis_uart,*arm_uart;
 static uint8_t Idle(void) {
   return !pending_route && !Route2_IsPending() && !Route2_IsActive() &&
-    !MotorBench_IsBusy() && !ArmBench_IsBusy() && !Mission_IsRunning();
+    !MotorBench_IsBusy() && !ArmBench_IsBusy() && !Mission_IsRunning() && !Heading_IsBusy();
 }
 static uint8_t HasFault(void) {
   return (uint8_t)(system_fault || MotorBench_HasFault() || ArmBench_HasFault() ||
@@ -32,8 +35,10 @@ static void ReportState(void) {
 void Competition_Init(UART_HandleTypeDef *pc,UART_HandleTypeDef *chassis,UART_HandleTypeDef *arm) {
   system_fault=propagated=handling=pending_route=0U; live_tick=route2_tick=HAL_GetTick(); chassis_uart=chassis; arm_uart=arm;
   AppConsole_Init(pc); MotorBench_Init(pc,chassis); ArmBench_Init(pc,arm); Mission_Init();
-  RouteScene_Init(); Route2_Init();
-  App_Print("F407 Competition C6.57. No auto motion.\r\n> ");
+  RouteScene_Init(); Route2_Init(); Light_Init();
+  Imu_Init(NULL,0U); Heading_Init();
+  App_Print("F407 Competition C6.67. No auto motion.\r\n");
+  App_Print("BUILD C6.67-A22: independent IMU and rough approach heading trim.\r\n> ");
 }
 void Competition_Stop(const char *reason,uint8_t fault) {
   uint8_t f[]={0U,0xFEU,0x98U,0U,0x6BU};
@@ -42,7 +47,7 @@ void Competition_Stop(const char *reason,uint8_t fault) {
   (void)HAL_UART_Transmit(chassis_uart,f,sizeof(f),10U);
   (void)HAL_UART_Transmit(arm_uart,f,sizeof(f),10U);
   if (fault) system_fault=1U;
-  propagated=1U; AppConsole_ClearInput(); Mission_Stop(fault); Route2_Cancel();
+  propagated=1U; AppConsole_ClearInput(); Heading_Cancel(reason,fault); Mission_Stop(fault); Route2_Cancel();
   MotorBench_Stop(reason,fault); ArmBench_Stop(reason,fault);
 }
 uint8_t Competition_RequestStart(void) {
@@ -79,7 +84,7 @@ fail:
   Competition_Stop(reason,1U);
 }
 static void StartPath(uint8_t id) {
-  if (id==2U || id==3U) { Route2_RequestStart((uint8_t)(id==3U)); return; }
+  if (id==2U || id==3U) { Route2_RequestStart(id); return; }
   if (id!=1U) {
     if (!MotorBench_StartPath(id)) App_Print("Invalid path/config.\r\n");
     return;
@@ -100,12 +105,17 @@ static void ProcessCommand(const char *cmd) {
     return;
   }
   if (!strcmp(cmd,"stop") || !strcmp(cmd,"stopall")) { Competition_Stop("operator stop",0U); return; }
+  if (!strcmp(cmd,"light")) { Light_Command("status"); return; }
+  if (!strncmp(cmd,"light ",6U)) { Light_Command(cmd+6U); return; }
+  if (Heading_Command(cmd,(uint8_t)(Idle() && !Servo_IsBusy() && !HasFault()))) return;
   if (!strcmp(cmd,"help")) {
-    App_Print("chassis/arm/servo CMD | route [show/set/reset/export/start/next/status/stop]\r\nroute2 status/ack/trial/pickup/vision/limits | obs none/status/set\r\nstart/status/stopall/!/clearfault\r\nmission/qr: see manual\r\n"); return;
+    App_Print("light status/on/off/level 1..255 (independent manual white)\r\n");
+    Heading_Help();
+    App_Print("chassis/arm/servo CMD | route [show/set/reset/export/start/next/status/stop]\r\nroute2 status/ack/trial/pickup/vision/limits | obs none/status/set\r\nstart/status/stopall/!/clearfault\r\nqr status/clear/resend | qr skip status/on/off | hmi task/result\r\n"); return;
   }
-  if (!strcmp(cmd,"status")) { ReportState(); Mission_ShowStatus(); MotorBench_Command("status"); ArmBench_Command("status"); Servo_ShowStatus(); return; }
+  if (!strcmp(cmd,"status")) { ReportState(); Mission_ShowStatus(); MotorBench_Command("status"); ArmBench_Command("status"); Servo_ShowStatus(); QrBridge_ReportRouteSkip(); return; }
   if (!strncmp(cmd,"obs ",4U)) {
-    if (RouteScene_Command(cmd+4U,Idle()) && (Route2_IsPending() || Route2_IsActive()))
+    if (RouteScene_Command(cmd+4U,Idle()) && (Route2_IsPending() || Route2_IsActive() || Heading_IsBusy()))
       Competition_Stop("route2 obstacle; no commissioned detour",1U);
     return;
   }
@@ -127,21 +137,23 @@ static void ProcessCommand(const char *cmd) {
     if(!strcmp(r,"stop")) { Competition_Stop("operator stop",0U); return; }
     if(!strcmp(r,"status")) { MotorBench_Command("status"); App_Log("work step=%u\r\n",handling); Route2_Command("status",0U); return; }
     if(!strcmp(r,"show 2") || !strcmp(r,"show 3")) {
-      App_Print("route 2/3: A -> B -> C -> D -> E -> C -> D -> E -> A; route3 skips M6 motion only.\r\n");
+      App_Log("route %c: home %u -> B -> C -> D -> E -> C -> D -> E -> home %u; full transfers.\r\n",
+        r[5], (unsigned)(r[5]-'1'), (unsigned)(r[5]-'1'));
       Route2_Command("status",0U); return;
     }
-    if(!r[0] || !strcmp(r,"show") || !strncmp(r,"show ",5U) || !strcmp(r,"export")) {
+    if(!r[0] || !strcmp(r,"show") || !strncmp(r,"show ",5U) || !strcmp(r,"export") || !strcmp(r,"nav")) {
       RouteLibrary_Command(r);
-      if (!r[0]) App_Print("route 2 commissioning; route 3 no-lift demonstration (two batches)\r\n");
+      if (!r[0]) App_Print("route 2 home 1; route 3 home 2; both run full transfers.\r\n");
       return;
     }
     if(!strcmp(r,"next")) {
-      if(!system_fault && !MotorBench_HasFault() && !ArmBench_HasFault() && !Servo_HasFault() &&
+      if(!system_fault && !Heading_IsBusy() && !MotorBench_HasFault() && !ArmBench_HasFault() && !Servo_HasFault() &&
          !Mission_IsRunning() && !Route2_IsPending() && !Servo_IsBusy() && !ArmBench_IsBusy() && !MotorBench_WorkGroup()) MotorBench_Command("next");
       return;
     }
     if(!Idle() || Servo_IsBusy() || system_fault || MotorBench_HasFault() || ArmBench_HasFault() || Servo_HasFault()) {
-      App_Print("Route change blocked: busy/fault.\r\n"); return;
+      App_Print(!strncmp(r,"nav ",4U) ? "NAV REJECT: busy/fault.\r\n" : "Route change blocked: busy/fault.\r\n");
+      return;
     }
     if(!strncmp(r,"start ",6U)) {
       if(!App_ParseU32(r+6U,1U,255U,&id)) App_Print("Invalid path/config.\r\n");
@@ -150,7 +162,18 @@ static void ProcessCommand(const char *cmd) {
     return;
   }
   if (!strcmp(cmd,"mission status")) { Mission_ShowStatus(); return; }
+  if (!strcmp(cmd,"hmi task") || !strcmp(cmd,"hmi result")) {
+    if (!Idle() || Servo_IsBusy()) { App_Print("Busy: HMI preview locked.\r\n"); return; }
+    if (!strcmp(cmd,"hmi result")) QrBridge_ShowResults(); else QrBridge_ShowTaskPage();
+    App_Print("HMI display preview queued; no motion or count change.\r\n"); return;
+  }
   if (!strcmp(cmd,"qr status")) { QrBridge_ShowStatus(); return; }
+  if (!strcmp(cmd,"qr skip status")) { QrBridge_ReportRouteSkip(); return; }
+  if (!strcmp(cmd,"qr skip on") || !strcmp(cmd,"qr skip off")) {
+    if (!Idle() || Servo_IsBusy() || HasFault()) { App_Print("Busy/fault: QR skip unchanged.\r\n"); return; }
+    QrBridge_SetRouteSkip((uint8_t)!strcmp(cmd,"qr skip on"));
+    return;
+  }
   if (!strcmp(cmd,"qr clear") || !strcmp(cmd,"qr resend")) {
     if (!Idle()) { App_Print("Busy: QR settings locked.\r\n"); return; }
     if (!strcmp(cmd,"qr clear")) QrBridge_Clear(); else QrBridge_Resend();
@@ -193,7 +216,7 @@ static void ProcessCommand(const char *cmd) {
   if (!arm && !strcmp(sub,"next") && MotorBench_WorkGroup()) return;
   if (Servo_IsBusy()) { App_Print("Servo ramp busy; wait or stopall.\r\n"); return; }
   if (system_fault || MotorBench_HasFault() || ArmBench_HasFault() || Servo_HasFault() ||
-      Mission_IsRunning() || Route2_IsPending() || Route2_IsActive()) {
+      Mission_IsRunning() || Route2_IsPending() || Route2_IsActive() || Heading_IsBusy()) {
     App_Print("Fault/mission: status/stopall/clearfault.\r\n"); return;
   }
   if ((arm && MotorBench_IsBusy()) || (!arm && ArmBench_IsBusy())) {
@@ -222,9 +245,14 @@ void Competition_Command(const char *input) {
 }
 void Competition_Poll(void) {
   AppConsole_Poll(); if (AppConsole_StopPending()) return;
+  if (HasFault() && !propagated) Competition_Stop("subsystem fault propagated",1U);
+  Imu_Poll(MotorBench_WheelsStopped());
+  Heading_Poll();
+  if (AppConsole_StopPending()) return;
   MotorBench_Poll(); if (AppConsole_StopPending()) return;
   ArmBench_Poll(); if (AppConsole_StopPending()) return;
   QrBridge_Poll(); if (AppConsole_StopPending()) return;
+  Light_Poll(); if (AppConsole_StopPending()) return;
   if (HasFault()) {
     if (!propagated) Competition_Stop("subsystem fault propagated",1U);
   } else {
@@ -237,11 +265,15 @@ void Competition_Poll(void) {
     if (system_fault) return;
     Route2_Poll();
     if (system_fault) return;
+    Mission_SetVisionWaiting(Route2_IsWaitingForVision());
     Mission_Poll();
+    /* begin/poll may enter or leave a vision phase in this same iteration. */
+    Mission_SetVisionWaiting(Route2_IsWaitingForVision());
     if (Mission_GetState()==MISSION_FAULT) Competition_Stop("mission failed/timeout",1U);
   }
   if (!AppConsole_StopPending()) Servo_Poll();
   if (!AppConsole_StopPending()) Route2_ReportDecision(0U);
+  if (!AppConsole_StopPending()) Heading_ReportTelemetry();
   if (AppConsole_Telemetry() && !AppConsole_StopPending() && HAL_GetTick()-live_tick>=300U) {
     live_tick=HAL_GetTick(); ReportState();
   }

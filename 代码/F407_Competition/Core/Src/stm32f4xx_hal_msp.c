@@ -81,12 +81,41 @@ void HAL_MspInit(void)
   * @param hi2c: I2C handle pointer
   * @retval None
   */
+void HAL_I2C_MspInit(I2C_HandleTypeDef *i2c)
+{
+  if (i2c->Instance!=I2C1) return;
+  GPIO_InitTypeDef pins={0};
+  __HAL_RCC_GPIOB_CLK_ENABLE();
+  pins.Pin=GPIO_PIN_8 | GPIO_PIN_9;
+  pins.Mode=GPIO_MODE_AF_OD;
+  pins.Pull=GPIO_NOPULL;
+  pins.Speed=GPIO_SPEED_FREQ_HIGH;
+  pins.Alternate=GPIO_AF4_I2C1;
+  HAL_GPIO_Init(GPIOB,&pins);
+  __HAL_RCC_I2C1_CLK_ENABLE();
+  HAL_NVIC_SetPriority(I2C1_EV_IRQn,7U,0U);
+  HAL_NVIC_SetPriority(I2C1_ER_IRQn,7U,0U);
+  HAL_NVIC_EnableIRQ(I2C1_EV_IRQn);
+  HAL_NVIC_EnableIRQ(I2C1_ER_IRQn);
+}
 
 /**
   * @brief I2C MSP De-Initialization
   * @param hi2c: I2C handle pointer
   * @retval None
   */
+void HAL_I2C_MspDeInit(I2C_HandleTypeDef *i2c)
+{
+  if (i2c->Instance!=I2C1) return;
+  HAL_NVIC_DisableIRQ(I2C1_EV_IRQn);
+  HAL_NVIC_DisableIRQ(I2C1_ER_IRQn);
+  __HAL_RCC_I2C1_FORCE_RESET();
+  __HAL_RCC_I2C1_RELEASE_RESET();
+  HAL_NVIC_ClearPendingIRQ(I2C1_EV_IRQn);
+  HAL_NVIC_ClearPendingIRQ(I2C1_ER_IRQn);
+  __HAL_RCC_I2C1_CLK_DISABLE();
+  HAL_GPIO_DeInit(GPIOB,GPIO_PIN_8 | GPIO_PIN_9);
+}
 
 /**
   * @brief UART MSP Initialization

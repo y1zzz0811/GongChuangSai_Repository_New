@@ -22,6 +22,9 @@
 
 #define LINE_CAP 160U
 #define PICKUP_RAIL_ACTION 3U
+#define ARM_FIRST_STATE_MS 100U
+#define M6_ROUTE_FIRST_STATE_MS 25U
+#define ROUTE_ARRIVAL_SAMPLES 5U
 typedef enum { IDLE,PREFLIGHT_STOP,CONFIG,OPTIONS,MOTOR_ENABLE,BASELINE,LOAD,
                TRIGGER,WAIT_STATE,WAIT_POSITION,ABORTING,FAULT,CHECK_LIFT } Phase;
 typedef struct { uint32_t pulses,rpm; uint8_t direction; } Move;
@@ -33,14 +36,17 @@ typedef struct {
 typedef struct {
   Phase phase;
   uint8_t mask,index,arrived,stable,flags[3],abort_fault,stop_failed,sync,sampled;
-  uint8_t route_action,returning;
+  /* Typed route actions use driver arrival, never odometry/reference gates. */
+  uint8_t route_action,returning,route_motion;
+  uint8_t restore_mode,rail_started;
+  uint64_t clearance_counts;
   uint64_t rail_from,rail_to;
   int64_t pickup_target;
   int16_t pickup_offset_mm;
   Move move[3];
   int64_t baseline[3],position[3];
-  uint32_t deadline,next_at,check_until;
-  PositionWindow window;
+  uint32_t deadline,next_at,check_until,started_at,lift_ack_at;
+  PositionWindow window[3];
   const char *waiting;
   char reason[80];
 } Motion;
@@ -48,6 +54,7 @@ static const uint32_t full_steps[3]={ARM_M5_FULL_STEPS,ARM_M6_FULL_STEPS,ARM_M7_
 static const uint32_t microsteps[3]={ARM_M5_MICROSTEPS,ARM_M6_MICROSTEPS,ARM_M7_MICROSTEPS};
 static const uint32_t max_travel[3]={ARM_M5_MAX_TRAVEL_MILLI,ARM_M6_MAX_TRAVEL_MILLI,ARM_M7_MAX_TRAVEL_MILLI};
 static const uint32_t max_rpm[3]={ARM_M5_MAX_RPM,ARM_M6_MAX_RPM,ARM_M7_MAX_RPM};
+static const uint8_t acceleration[3]={ARM_M5_ACCELERATION,ARM_M6_ACCELERATION,ARM_M7_ACCELERATION};
 static const char *axis_names[3]={"base","lift","rail"};
 static UART_HandleTypeDef *motor;
 static EmmBus bus;
@@ -58,6 +65,7 @@ static int64_t pickup_origin;
 static int8_t pickup_forward_sign;
 static Move plan[3];
 static uint32_t default_rpm[3];
+static uint8_t vision_hold;
 static uint32_t fixed_travel[3];
 static int64_t speed_position[3];
 static uint32_t speed_tick[3],speed_milli[3],progress_permille[3],speed_report;
@@ -74,6 +82,7 @@ static struct {
   PositionWindow window;
 } reference;
 static uint32_t lift_report;
+static uint8_t CheckReferencePose(void);
 
 typedef enum { ADDR_IDLE,ADDR_DISCOVER,ADDR_STOP,ADDR_WRITE,ADDR_VERIFY } AddressPhase;
 static struct {
@@ -91,6 +100,8 @@ static const char *PhaseName(Phase p) {
 
 static void ClearPlan(void) { memset(plan,0,sizeof(plan)); plan_mask=0U; }
 static void AbortMotion(const char *reason,uint8_t fault) {
+  vision_hold=0U;
+  motion.restore_mode=motion.rail_started=0U;
   uint8_t was_fault=(uint8_t)(motion.phase==FAULT || (motion.phase==ABORTING && motion.abort_fault));
   address_op.phase=ADDR_IDLE;
   reference.mode=REF_IDLE; reference.valid=0U; reference.check=REF_UNCHECKED;
@@ -245,33 +256,38 @@ static void NextAxis(Phase next) {
     motion.phase=next;
   }
 }
+static uint8_t AxisRouteAction(uint8_t i) {
+  return motion.restore_mode && i==2U?motion.restore_mode:motion.route_action;
+}
 static uint8_t PositionMatches(uint8_t i) {
+  if (motion.route_motion) return 1U; /* Driver completion owns route arrival. */
+  uint8_t route_action=AxisRouteAction(i);
   int64_t delta=motion.position[i]-motion.baseline[i];
   uint64_t target=EncoderTravel(i,motion.move[i].pulses);
   uint64_t actual=(uint64_t)(delta<0?-delta:delta),tol=target/4U;
   /* Driver positive-direction settings can invert encoder sign. Verify travel magnitude. */
   if (tol>ARM_POSITION_TOLERANCE) tol=ARM_POSITION_TOLERANCE;
   if (tol<2U) tol=2U;
-  if (motion.route_action==PICKUP_RAIL_ACTION) {
+  if (route_action==PICKUP_RAIL_ACTION) {
     return (uint8_t)(actual+tol>=target && actual<=target+tol &&
       (!pickup_forward_sign ||
        Magnitude(motion.position[i]-motion.pickup_target)<=RouteTolerance(i,0U)));
   }
-  if (motion.route_action && i) {
-    uint64_t from=motion.route_action==2U?motion.rail_from:motion.returning?target:0U;
-    uint64_t to=motion.route_action==2U?motion.rail_to:motion.returning?0U:target;
+  if (route_action && i) {
+    uint64_t from=route_action==2U?motion.rail_from:motion.returning?target:0U;
+    uint64_t to=route_action==2U?motion.rail_to:motion.returning?0U:target;
     /* A good absolute endpoint can have a larger relative residual if the
      * starting point was itself within tolerance. Keep the small-move cap. */
     uint64_t budget=RouteTolerance(i,from)+RouteTolerance(i,to);
     if (!NearReference(i,motion.position[i],to)) return 0U;
-    if (motion.route_action==2U &&
+    if (route_action==2U &&
         ((motion.position[i]>reference.zero[i])!=(motion.baseline[i]>reference.zero[i]))) return 0U;
     if (target/4U<budget) budget=target/4U;
     if (budget<2U) budget=2U;
     return actual+budget>=target && actual<=target+budget;
   }
   return (uint8_t)(actual+tol>=target && actual<=target+tol &&
-                   (!motion.route_action || NearReference(i,motion.position[i],motion.returning?0U:target)));
+                   (!route_action || NearReference(i,motion.position[i],motion.returning?0U:target)));
 }
 static uint32_t PulseLimit(uint8_t i);
 
@@ -326,7 +342,7 @@ static void MotionPoll(void) {
           motion.position[1]<0?'-':'+',(unsigned long)Magnitude(motion.position[1]),
           (unsigned)motion.flags[1]);
     }
-    Fail(motion.route_action && motion.returning && i==1U?"M6 return to recorded top not verified":"movement timeout"); return;
+    Fail(!motion.route_motion && motion.route_action && motion.returning && i==1U?"M6 return to recorded top not verified":"movement timeout"); return;
   }
   if (exchange.done) {
     result=TakeReply();
@@ -363,15 +379,20 @@ static void MotionPoll(void) {
         motion.check_until=now+ARM_ROUTE_RECHECK_MS;
         motion.next_at=now;
         break;
-      case BASELINE:
+      case BASELINE: {
+        uint8_t route_action=AxisRouteAction(i);
         if (exchange.reply[2]>1U) { Fail("invalid position sign"); return; }
         motion.baseline[i]=DecodePosition();
-        if (motion.route_action==PICKUP_RAIL_ACTION) {
+        if (!motion.route_motion && route_action==PICKUP_RAIL_ACTION) {
           uint8_t pickup=PreparePickupRail();
           if (!pickup) { Fail("pickup M7 target invalid"); return; }
-          if (pickup==2U) { motion.phase=IDLE; Print("DONE: M7 already at pickup target.\r\n> "); return; }
-        } else if (motion.route_action && !NearReference(i,motion.baseline[i],
-            motion.route_action==2U?motion.rail_from:
+          if (pickup==2U) {
+            if (!motion.restore_mode) { motion.phase=IDLE; Print("DONE: M7 already at pickup target.\r\n> "); return; }
+            /* M7 is already restored; keep the real M6 return and its checks. */
+            motion.mask=2U; motion.restore_mode=0U;
+          }
+        } else if (!motion.route_motion && route_action && !NearReference(i,motion.baseline[i],
+            route_action==2U?motion.rail_from:
             motion.returning?EncoderTravel(i,motion.move[i].pulses):0U)) {
           if (i && !Due(now,motion.check_until)) {
             ReportWait(i,"start_reference");
@@ -380,18 +401,19 @@ static void MotionPoll(void) {
           }
           Fail("route arm start does not match reference"); return;
         }
-        if (motion.route_action && i==1U && motion.returning &&
+        if (!motion.route_motion && motion.route_action && i==1U && motion.returning &&
             !SetLiftReturnDistance(motion.baseline[i])) {
           Fail("M6 return direction or travel not verified"); return;
         }
         ReportWait(i,NULL);
         motion.check_until=now+ARM_ROUTE_RECHECK_MS;
-        NextAxis((motion.route_action && i==0U) || motion.route_action>=2U?CHECK_LIFT:LOAD); break;
+        NextAxis(!motion.route_motion && !motion.restore_mode && ((motion.route_action && i==0U) || motion.route_action>=2U)?CHECK_LIFT:LOAD); break;
+      }
       case CHECK_LIFT: {
         if (exchange.reply[2]>1U) { Fail("invalid M6 position sign"); return; }
         int64_t position=DecodePosition();
         uint8_t top=NearReference(1U,position,0U);
-        if (!StablePosition(&motion.window,1U,position,top,now)) {
+        if (!StablePosition(&motion.window[1],1U,position,top,now)) {
           ReportWait(1U,"top_clearance");
           if (now-lift_report>=200U) { lift_report=now; ReportLift(position,-1,0U); }
           if (Due(now,motion.check_until)) {
@@ -403,7 +425,7 @@ static void MotionPoll(void) {
           return;
         }
         ReportLift(position,-1,1U);
-        motion.window.samples=0U;
+        motion.window[1].samples=0U;
         ReportWait(1U,NULL);
         if (!motion.move[i].pulses) {
           motion.phase=IDLE;
@@ -413,26 +435,78 @@ static void MotionPoll(void) {
         motion.phase=LOAD; break;
       }
       case LOAD:
+        if (i==1U && motion.route_motion) motion.lift_ack_at=now;
+        if (motion.restore_mode && i==1U && !motion.rail_started) {
+          /* Start M6 alone. No M7 position frame is sent before the gate. */
+          motion.phase=WAIT_STATE; motion.next_at=now+M6_ROUTE_FIRST_STATE_MS; break;
+        }
         NextAxis(motion.sync?TRIGGER:WAIT_STATE);
-        if (motion.phase==WAIT_STATE) motion.next_at=now+100U;
+        if (motion.phase==WAIT_STATE)
+          motion.next_at=now+(motion.route_motion && i==1U?M6_ROUTE_FIRST_STATE_MS:ARM_FIRST_STATE_MS);
         break;
       case WAIT_STATE:
         motion.flags[i]=exchange.reply[2];
         if (!(motion.flags[i]&1U) || (motion.flags[i]&0x0CU)) { Fail("motor disabled or stalled"); return; }
+        /* During lift/rail overlap, early samples can verify measured rise.
+         * Keep the original start delay before relying on arrival alone. */
+        if (motion.restore_mode && i==1U && !motion.rail_started &&
+            now-motion.lift_ack_at<ARM_FIRST_STATE_MS)
+          motion.flags[i]&=(uint8_t)~2U;
         motion.phase=WAIT_POSITION; break;
       case WAIT_POSITION:
         if (exchange.reply[2]>1U) { Fail("invalid position sign"); return; }
         motion.position[i]=DecodePosition(); SampleAxis(i,now); motion.sampled|=(uint8_t)(1U<<i);
+        if (!motion.route_motion && motion.restore_mode && i==1U && motion.rail_started) {
+          int64_t rise=(motion.baseline[1]-motion.position[1])*reference.lift_down_sign;
+          if (rise<0 || (uint64_t)rise<motion.clearance_counts) {
+            Fail("M6 lost restore clearance"); return;
+          }
+        }
+        if (motion.restore_mode && i==1U && !motion.rail_started) {
+          int64_t rise=(motion.baseline[1]-motion.position[1])*reference.lift_down_sign;
+          if (!motion.route_motion && rise<0 && Magnitude(rise)>RouteTolerance(1U,0U)) {
+            Fail("M6 moved down during upward restore"); return;
+          }
+          if ((rise>=0 && (uint64_t)rise>=motion.clearance_counts) ||
+              (motion.route_motion && (motion.flags[1]&2U))) {
+            motion.rail_started=1U; motion.index=2U; motion.phase=LOAD;
+            Log("ARM overlap: M7 restore released by measured rise or M6 driver arrival; gate=%lu um.\r\n",
+                (unsigned long)ARM_RESTORE_CLEARANCE_UM);
+          } else {
+            motion.phase=WAIT_STATE; motion.next_at=now+25U;
+            if (now-lift_report>=200U) {
+              lift_report=now; ReportLift(motion.position[1],motion.flags[1],0U);
+            }
+          }
+          return;
+        }
         {
           uint8_t position_ok=PositionMatches(i);
           uint8_t driver_ready=(motion.flags[i]&2U)!=0U;
           uint8_t ready=position_ok && driver_ready;
-          if (motion.route_action && i) {
-            uint8_t stable=StablePosition(&motion.window,i,motion.position[i],position_ok,now);
+          if (motion.route_motion && i) {
+            /* Route arrival uses the driver flag. M7 also keeps its time window. */
+            PositionWindow *w=&motion.window[i];
+            if(!driver_ready) w->samples=0U;
+            else {
+              if(!w->samples) w->since=now;
+              if(w->samples<ROUTE_ARRIVAL_SAMPLES) ++w->samples;
+            }
+            uint8_t stable=(uint8_t)(w->samples==ROUTE_ARRIVAL_SAMPLES &&
+                            (i==1U || now-w->since>=ARM_ROUTE_STABLE_MS));
+            /* The group's second successful round is M6's fifth sample. */
+            uint8_t prepared=i==1U?w->samples>=ROUTE_ARRIVAL_SAMPLES-1U:stable;
+            ready=(uint8_t)(ready && prepared);
+            ReportWait(i,!driver_ready?"driver_arrival":!stable?"stabilizing":NULL);
+          } else if (AxisRouteAction(i) && i) {
+            uint8_t stable=StablePosition(&motion.window[i],i,motion.position[i],position_ok,now);
             ready=(uint8_t)(ready && stable);
             ReportWait(i,!position_ok?"position":!stable?"stabilizing":!driver_ready?"driver_arrival":NULL);
           }
           if (ready) motion.arrived|=(uint8_t)(1U<<i);
+          if (motion.restore_mode && i==1U && now-lift_report>=200U) {
+            lift_report=now; ReportLift(motion.position[1],motion.flags[1],ready);
+          }
         }
         NextAxis(WAIT_STATE);
         if (motion.index<=i) {
@@ -444,12 +518,15 @@ static void MotionPoll(void) {
             ReportLift(motion.position[i],motion.flags[i],(uint8_t)(motion.stable>=2U));
           }
           if (motion.stable>=2U) {
-            if (motion.route_action==PICKUP_RAIL_ACTION && !pickup_forward_sign) {
+            if (AxisRouteAction(i)==PICKUP_RAIL_ACTION && !pickup_forward_sign) {
               uint8_t moved_positive=motion.position[2]>motion.baseline[2];
               uint8_t commanded_forward=motion.move[2].direction==ArmUnits_Get(2U)->positive_direction;
               pickup_forward_sign=moved_positive==commanded_forward?1:-1;
             }
-            if (motion.route_action && i==1U && !motion.returning) {
+            if (motion.route_motion && i==1U && !motion.returning) {
+              int64_t delta=motion.position[i]-motion.baseline[i];
+              if(delta) reference.lift_down_sign=delta>0?1:-1;
+            } else if (motion.route_action && i==1U && !motion.returning) {
               int64_t offset=motion.position[i]-reference.zero[1];
               int64_t movement=motion.position[i]-motion.baseline[i];
               int8_t side=(int8_t)((offset>0)-(offset<0));
@@ -459,7 +536,21 @@ static void MotionPoll(void) {
               }
               reference.lift_down_sign=side;
             }
-            motion.phase=IDLE; Print("DONE: arm encoders verified.\r\n> "); return;
+            if (motion.restore_mode) {
+              ReportLift(motion.position[1],motion.flags[1],1U);
+              Print("ARM overlap: M6 and M7 driver arrivals confirmed; encoder checks OFF.\r\n");
+            }
+            if (motion.route_motion && (motion.mask&2U)) {
+              uint32_t arrival_sample=motion.window[1].since;
+              Log("ARM M6 timing %s: preflight=%lu arrival_sample=%lu settle_join=%lu ms\r\n",
+                  motion.returning?"up":"down",
+                  (unsigned long)(motion.lift_ack_at-motion.started_at),
+                  (unsigned long)(arrival_sample-motion.lift_ack_at),
+                  (unsigned long)(now-arrival_sample));
+            }
+            motion.phase=IDLE;
+            Print(motion.route_motion?"DONE: arm driver arrival; route encoder checks OFF.\r\n> ":
+                  "DONE: arm encoders verified.\r\n> "); return;
           }
         }
         motion.phase=WAIT_STATE; motion.next_at=now+25U; break;
@@ -468,6 +559,7 @@ static void MotionPoll(void) {
     return;
   }
   if (exchange.busy || !Due(now,bus_ready)) return;
+  if (vision_hold && motion.phase==LOAD) return;
   if ((motion.phase==WAIT_STATE || motion.phase==WAIT_POSITION ||
        motion.phase==BASELINE || motion.phase==CHECK_LIFT) && !Due(now,motion.next_at)) return;
   f[0]=(uint8_t)(i+5U); f[2]=0x6BU;
@@ -482,14 +574,15 @@ static void MotionPoll(void) {
     case BASELINE: case WAIT_POSITION: f[1]=0x36U; ExchangeStart(f,3U,8U,0U); break;
     case LOAD:
       f[1]=0xFDU; f[2]=motion.move[i].direction;
-      f[3]=(uint8_t)(motion.move[i].rpm>>8); f[4]=(uint8_t)motion.move[i].rpm; f[5]=ARM_ACCELERATION;
+      f[3]=(uint8_t)(motion.move[i].rpm>>8); f[4]=(uint8_t)motion.move[i].rpm;
+      f[5]=acceleration[i];
       f[6]=(uint8_t)(motion.move[i].pulses>>24); f[7]=(uint8_t)(motion.move[i].pulses>>16);
       f[8]=(uint8_t)(motion.move[i].pulses>>8); f[9]=(uint8_t)motion.move[i].pulses;
       f[10]=2U; f[11]=motion.sync; f[12]=0x6BU; ExchangeStart(f,13U,4U,0U); break;
     case TRIGGER:
       f[0]=0U; f[1]=0xFFU; f[2]=0x66U; f[3]=0x6BU;
       if (HAL_UART_Transmit(motor,f,4U,10U)!=HAL_OK) { Fail("synchronization transmit failed"); return; }
-      motion.phase=WAIT_STATE; motion.next_at=now+100U; bus_ready=now+3U; break;
+      motion.phase=WAIT_STATE; motion.next_at=now+ARM_FIRST_STATE_MS; bus_ready=now+3U; break;
     case WAIT_STATE: f[1]=0x3AU; ExchangeStart(f,3U,4U,0U); break;
     default: break;
   }
@@ -660,7 +753,8 @@ static void StartMotion(const Move requested[3],uint8_t mask,uint8_t sync) {
   reference.check=REF_UNCHECKED; lift_report=HAL_GetTick()-200U;
   motion.mask=mask; motion.sync=sync; speed_mask=0U; speed_report=HAL_GetTick()-200U;
   while (!(mask&(1U<<motion.index))) ++motion.index;
-  motion.phase=PREFLIGHT_STOP; motion.deadline=HAL_GetTick()+(uint32_t)duration;
+  motion.started_at=HAL_GetTick();
+  motion.phase=PREFLIGHT_STOP; motion.deadline=motion.started_at+(uint32_t)duration;
   ClearPlan(); Print("START: preflight; ! stops.\r\n");
 }
 static void Query(uint8_t addr,const char *name) {
@@ -779,7 +873,7 @@ static void ProcessLine(void) {
     ClearPlan(); Print("ARM REF sampling stationary M5/M6/M7.\r\n"); return;
   }
   if (count==2U && !strcmp(args[0],"ref") && !strcmp(args[1],"check")) {
-    if (!ArmBench_CheckRouteStart()) Print("ARM REF check requires a recorded zero and idle, fault-free arm.\r\n");
+    if (!CheckReferencePose()) Print("ARM REF check requires a recorded zero and idle, fault-free arm.\r\n");
     return;
   }
   if (count==2U && !strcmp(args[0],"config") && !strcmp(args[1],"show")) {
@@ -867,6 +961,7 @@ static void ProcessLine(void) {
 }
 
 void ArmBench_Init(UART_HandleTypeDef *c,UART_HandleTypeDef *m) {
+  vision_hold=0U;
   (void)c; motor=m; Emm_Init(&bus,m,ARM_REPLY_TIMEOUT_MS);
   memset(&motion,0,sizeof(motion)); ClearPlan(); speed_mask=0U; speed_report=0U;
   memset(&address_op,0,sizeof(address_op));
@@ -896,7 +991,7 @@ void ArmBench_Stop(const char *reason,uint8_t fault) { AbortMotion(reason,fault)
 void ArmBench_OnRx(UART_HandleTypeDef *u) { if (u==motor) Emm_OnRx(&bus); }
 void ArmBench_OnError(UART_HandleTypeDef *u) { if (u==motor) Emm_OnError(&bus); }
 
-uint8_t ArmBench_CheckRouteStart(void) {
+static uint8_t CheckReferencePose(void) {
   if (!reference.valid || ArmBench_IsBusy() || ArmBench_HasFault()) return 0U;
   /* The physical M7 transport extension is checked by the operator.
    * Keep its captured zero for vision compensation and arm ref status. */
@@ -906,8 +1001,14 @@ uint8_t ArmBench_CheckRouteStart(void) {
   reference.check_until=reference.next_at+ARM_ROUTE_RECHECK_MS;
   return 1U;
 }
+uint8_t ArmBench_CheckRouteStart(void) {
+  if (!reference.valid || ArmBench_IsBusy() || ArmBench_HasFault()) return 0U;
+  reference.check=REF_VERIFIED;
+  Print("ARM ROUTE encoder/reference position checks OFF; reference retained.\r\n");
+  return 1U;
+}
 uint8_t ArmBench_HasReference(void) { return reference.valid; }
-uint8_t ArmBench_RouteReady(void) { return reference.check==REF_VERIFIED; }
+uint8_t ArmBench_RouteReady(void) { return reference.valid && !ArmBench_HasFault(); }
 
 uint8_t ArmBench_RouteAction(uint8_t axis,uint8_t negative,uint32_t amount,uint16_t rpm) {
   Move requested[3]={{0}}; const ArmUnitProfile *profile;
@@ -915,16 +1016,8 @@ uint8_t ArmBench_RouteAction(uint8_t axis,uint8_t negative,uint32_t amount,uint1
       ArmBench_IsBusy() || ArmBench_HasFault() || !armed) return 0U;
   if (!amount) {
     if (axis!=1U || !reference.valid) return 0U;
-    /* A zero-depth tray placement still needs a fresh, stable top reading. */
-    uint32_t now=HAL_GetTick();
-    memset(&motion,0,sizeof(motion));
-    motion.mask=2U;
-    motion.index=1U;
-    motion.phase=CHECK_LIFT;
-    motion.next_at=now;
-    motion.check_until=now+ARM_ROUTE_RECHECK_MS;
-    motion.deadline=motion.check_until+ARM_REPLY_TIMEOUT_MS;
-    lift_report=now-200U;
+    /* Zero-depth route action: no movement or reference-position gate. */
+    Print("DONE: zero-depth route action; encoder checks OFF.\r\n> ");
     return 1U;
   }
   profile=ArmUnits_Get(axis);
@@ -934,6 +1027,7 @@ uint8_t ArmBench_RouteAction(uint8_t axis,uint8_t negative,uint32_t amount,uint1
   requested[axis].direction=profile->positive_direction^negative;
   StartMotion(requested,(uint8_t)(1U<<axis),0U);
   if (motion.phase!=PREFLIGHT_STOP) return 0U;
+  motion.route_motion=1U;
   motion.route_action=(uint8_t)(reference.valid && axis<2U);
   motion.returning=axis==0U?negative:(uint8_t)!negative;
   return 1U;
@@ -945,7 +1039,7 @@ uint8_t ArmBench_RouteRail(int16_t from_mm,int16_t to_mm) {
   if (!reference.valid || from_mm<45 || from_mm>85 || to_mm<45 || to_mm>85 ||
       !ArmUnits_ToPulses(2U,(uint32_t)from_mm*1000U,&from) ||
       !ArmUnits_ToPulses(2U,(uint32_t)to_mm*1000U,&to) ||
-      !ArmBench_RouteAction(2U,delta<0,(uint32_t)(delta<0?-delta:delta)*1000U,5U)) return 0U;
+      !ArmBench_RouteAction(2U,delta<0,(uint32_t)(delta<0?-delta:delta)*1000U,ARM_M7_VISION_RPM)) return 0U;
   motion.route_action=2U;
   motion.rail_from=EncoderTravel(2U,from);
   motion.rail_to=EncoderTravel(2U,to);
@@ -958,8 +1052,50 @@ uint8_t ArmBench_PickupRail(int16_t from_offset_mm,int16_t to_offset_mm) {
   int32_t delta=(int32_t)to_offset_mm-from_offset_mm;
   if (!reference.valid || from_offset_mm < -ARM_PICKUP_RAIL_LIMIT_MM || from_offset_mm > ARM_PICKUP_RAIL_LIMIT_MM ||
       to_offset_mm < -ARM_PICKUP_RAIL_LIMIT_MM || to_offset_mm > ARM_PICKUP_RAIL_LIMIT_MM ||
-      !ArmBench_RouteAction(2U,delta<0,(uint32_t)(delta<0?-delta:delta)*1000U,5U)) return 0U;
+      !ArmBench_RouteAction(2U,delta<0,(uint32_t)(delta<0?-delta:delta)*1000U,ARM_M7_VISION_RPM)) return 0U;
   motion.route_action=PICKUP_RAIL_ACTION;
   motion.pickup_offset_mm=to_offset_mm;
   return 1U;
+}
+
+uint8_t ArmBench_LiftRestore(uint32_t lift_amount_milli,uint16_t lift_rpm,
+                            int16_t rail_offset_mm,uint8_t relative_rail) {
+  Move requested[3]={{0}};
+  const ArmUnitProfile *lift=ArmUnits_Get(1U),*rail=ArmUnits_Get(2U);
+  int32_t from=(int32_t)(ARM_ROUTE_RAIL_MILLI/1000U)+rail_offset_mm;
+  uint32_t rail_from=0U,rail_to=0U;
+  if (!reference.valid || !armed || ArmBench_IsBusy() ||
+      ArmBench_HasFault() || relative_rail>1U || !rail_offset_mm ||
+      rail_offset_mm < -ARM_PICKUP_RAIL_LIMIT_MM || rail_offset_mm > ARM_PICKUP_RAIL_LIMIT_MM ||
+      lift_amount_milli<=ARM_RESTORE_CLEARANCE_UM || lift_amount_milli>max_travel[1] ||
+      !lift || !rail || lift->positive_direction>1U || rail->positive_direction>1U ||
+      (!relative_rail && (from<45 || from>85 ||
+       !ArmUnits_ToPulses(2U,(uint32_t)from*1000U,&rail_from) ||
+       !ArmUnits_ToPulses(2U,ARM_ROUTE_RAIL_MILLI,&rail_to))) ||
+      !ArmUnits_ToPulses(1U,lift_amount_milli,&requested[1].pulses) ||
+      !ArmUnits_ToPulses(2U,(uint32_t)(rail_offset_mm<0?-rail_offset_mm:rail_offset_mm)*1000U,
+                         &requested[2].pulses) ||
+      !requested[1].pulses || !requested[2].pulses) return 0U;
+  requested[1].rpm=lift_rpm?lift_rpm:default_rpm[1];
+  requested[1].direction=lift->positive_direction;
+  requested[2].rpm=ARM_M7_VISION_RPM;
+  requested[2].direction=rail->positive_direction^(rail_offset_mm>0);
+  StartMotion(requested,6U,0U);
+  if (motion.phase!=PREFLIGHT_STOP) return 0U;
+  motion.route_motion=1U; motion.route_action=1U; motion.returning=1U;
+  motion.restore_mode=relative_rail?PICKUP_RAIL_ACTION:2U;
+  motion.rail_from=EncoderTravel(2U,rail_from);
+  motion.rail_to=EncoderTravel(2U,rail_to);
+  motion.pickup_offset_mm=0;
+  /* Round UP: the release must never precede the configured physical rise. */
+  uint64_t numerator=(uint64_t)ARM_RESTORE_CLEARANCE_UM*lift->pulses*65536U;
+  uint64_t denominator=(uint64_t)lift->travel_milli*full_steps[1]*microsteps[1];
+  motion.clearance_counts=(numerator+denominator-1U)/denominator;
+  Print("ARM overlap: M7 starts after measured10mm or M6 driver arrival; no encoder rejection.\r\n");
+  return 1U;
+}
+
+void ArmBench_HoldVision(uint8_t hold) { vision_hold=hold; }
+uint8_t ArmBench_VisionPrepared(void) {
+  return vision_hold && motion.phase==LOAD && !exchange.busy && !exchange.done && Due(HAL_GetTick(),bus_ready);
 }

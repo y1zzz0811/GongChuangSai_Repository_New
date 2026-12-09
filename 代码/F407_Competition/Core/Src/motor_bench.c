@@ -3,6 +3,9 @@
 #include "route1_config.h"
 #include "route_library.h"
 #include "qr_bridge.h"
+#include "heading.h"
+#include "heading_config.h"
+#include "competition.h"
 #include <string.h>
 #include "emm_bus.h"
 #include "app_console.h"
@@ -23,13 +26,13 @@
 #define LINE_CAP 160U
 #define FRAME_CAP 4U /* Exact query frames only. */
 typedef enum { IDLE,PREFLIGHT_STOP,CONFIG,OPTIONS,MOTOR_ENABLE,BASELINE,LOAD,TRIGGER,
-               WAIT_STATE,WAIT_POSITION,PAUSE,ABORTING,FAULT,WAIT_QR,WAIT_OPERATOR,WAIT_WORK } Phase;
+               WAIT_STATE,WAIT_POSITION,PAUSE,ABORTING,FAULT,WAIT_QR,WAIT_OPERATOR,WAIT_WORK,WAIT_HEADING,
+               CANCEL_PRELOAD } Phase;
 typedef enum { FORWARD,BACKWARD,LEFT,RIGHT,TURN_LEFT,TURN_RIGHT } Action;
 /* Mode 0=single, 1=square, 2=legacy path, 3=mission leg. */
 typedef struct {
   Phase phase; Action action,requested_action;
-  RouteStation from,to;
-  uint8_t square,path;
+  uint8_t square,path,route_motion,batch;
   uint8_t step,count,index,arrived,stable,abort_fault,stop_failed,flags[4];
   uint32_t distance,angle,pulses,rpm,deadline,next_at;
   int64_t baseline[4],position[4];
@@ -37,9 +40,12 @@ typedef struct {
 } Route;
 static UART_HandleTypeDef *motor;
 static EmmBus bus;
+static uint8_t trim_hold;
 static char line[LINE_CAP];
 static uint8_t address;
-static Route route;
+static Route route,heading_trim;
+static RouteStep mission_leg[ROUTE_LEG_MAX_STEPS];
+static uint8_t leg_completed;
 static uint32_t length_mm,width_mm,linear_rpm,turn_rpm,straight_scale,turn_scale;
 /* Finite differences of existing encoder queries; no extra bus traffic.
  * Magnitudes only: encoder polarity and mecanum ground slip are not calibrated. */
@@ -56,7 +62,7 @@ static void SpeedSample(uint8_t i,int64_t position,uint32_t now) {
   } else speed_mask&=(uint8_t)~(1U<<i);
   speed_previous[i]=position; speed_tick[i]=now;
 }
-static void SpeedReport(uint32_t now) {
+static void SpeedReport(const Route *move,uint32_t now) {
   if(!AppConsole_Telemetry()) return;
   uint32_t average,mm_s,mdeg_s=0U,progress=0U; unsigned i;
   uint64_t travelled=0U,expected;
@@ -65,40 +71,47 @@ static void SpeedReport(uint32_t now) {
   speed_report=now;
   average=(speed_rpm_milli[0]+speed_rpm_milli[1]+speed_rpm_milli[2]+speed_rpm_milli[3])/4U;
   mm_s=(uint32_t)((uint64_t)average*CHASSIS_WHEEL_DIAMETER_MM*3141593ULL/60000000000ULL);
-  if(route.action>=TURN_LEFT && length_mm+width_mm) {
+  if(move->action>=TURN_LEFT && length_mm+width_mm) {
     mdeg_s=(uint32_t)((uint64_t)average*CHASSIS_WHEEL_DIAMETER_MM*6U/(length_mm+width_mm));
     mm_s=0U;
   }
   for(i=0U;i<4U;++i) {
-    int64_t delta=route.position[i]-route.baseline[i];
+    int64_t delta=move->position[i]-move->baseline[i];
     travelled+=(uint64_t)(delta<0?-delta:delta);
   }
-  expected=(uint64_t)route.pulses*65536U*4U/CHASSIS_PULSES_PER_REV;
+  expected=(uint64_t)move->pulses*65536U*4U/CHASSIS_PULSES_PER_REV;
   if(expected) progress=(uint32_t)(travelled>=expected?1000U:travelled*1000U/expected);
   Log("@motion {\"seq\":%lu,\"source\":\"encoder\",\"kind\":\"%s\",\"wheel_rpm_milli\":[%lu,%lu,%lu,%lu],\"speed_mm_s\":%lu,\"turn_mdeg_s\":%lu,\"progress_permille\":%u}\r\n",
-    (unsigned long)++speed_sequence,route.action>=TURN_LEFT?"rotation":"translation",
+    (unsigned long)++speed_sequence,move->action>=TURN_LEFT?"rotation":"translation",
     (unsigned long)speed_rpm_milli[0],(unsigned long)speed_rpm_milli[1],(unsigned long)speed_rpm_milli[2],(unsigned long)speed_rpm_milli[3],
     (unsigned long)mm_s,(unsigned long)mdeg_s,(unsigned)progress);
 }
 static const uint8_t direction_base[4]=CHASSIS_DIRECTION_BASE;
 static int Due(uint32_t now,uint32_t target) { return (int32_t)(now-target)>=0; }
-static uint8_t Busy(void) { return route.phase!=IDLE && route.phase!=FAULT; }
+static uint8_t Busy(void) { return heading_trim.phase!=IDLE || (route.phase!=IDLE && route.phase!=FAULT); }
 static const char *PhaseName(Phase p) {
   static const char *n[]={"idle","preflight-stop","config","options","enable","baseline",
-    "preload","trigger","wait-state","wait-position","pause","stopping","fault","wait-qr","wait-operator","wait-work"}; return n[(unsigned)p];
+    "preload","trigger","wait-state","wait-position","pause","stopping","fault","wait-qr","wait-operator","wait-work","heading",
+    "cancel-preload"}; return n[(unsigned)p];
 }
 static const char *ActionName(Action a) {
   static const char *n[]={"forward","backward","left","right","turn-left","turn-right"}; return n[(unsigned)a];
 }
 static void AbortRoute(const char *reason,uint8_t fault) {
+  trim_hold=0U;
   uint8_t verify;
   fault = fault || route.phase==FAULT || (route.phase==ABORTING && route.abort_fault);
   verify=Busy() || fault;
+  heading_trim.phase=IDLE;
+  leg_completed=0U;
   ExchangeCancel(); SendStopBroadcast(); (void)snprintf(route.reason,sizeof(route.reason),"%s",reason);
   route.abort_fault=fault; route.stop_failed=route.index=0U; route.phase=verify?ABORTING:IDLE;
+  Heading_EndRun();
+  if (verify) Heading_WheelsMoving(0U);
   Log("STOP: %s%s\r\n",reason,verify?"; confirming M1..M4":"; broadcast sent");
 }
 static void Fail(const char *reason) {
+  if (heading_trim.phase!=IDLE) { Competition_Stop(reason,1U); return; }
   Log("FAULT %s M%u %02X: %s\r\n",PhaseName(route.phase),
       (unsigned)(route.index+1U),exchange.code,reason);
   AbortRoute(reason,1U);
@@ -112,17 +125,20 @@ static uint32_t DistancePulses(uint32_t mm) {
   uint64_t den=(uint64_t)CHASSIS_WHEEL_DIAMETER_MM*3141593U*1000U;
   return (uint32_t)(((uint64_t)mm*CHASSIS_PULSES_PER_REV*1000000U*straight_scale+den/2U)/den);
 }
-static uint32_t TurnPulses(uint32_t deg) {
-  uint64_t den=(uint64_t)360U*CHASSIS_WHEEL_DIAMETER_MM*1000U;
-  return (uint32_t)(((uint64_t)CHASSIS_PULSES_PER_REV*(length_mm+width_mm)*deg*turn_scale+den/2U)/den);
+static uint32_t TurnPulsesMilli(uint32_t mdeg) {
+  uint64_t den=(uint64_t)360U*CHASSIS_WHEEL_DIAMETER_MM*1000000U;
+  return (uint32_t)(((uint64_t)CHASSIS_PULSES_PER_REV*(length_mm+width_mm)*mdeg*turn_scale+den/2U)/den);
 }
-static uint8_t Direction(uint8_t i) {
+static uint32_t TurnPulses(uint32_t deg) {
+  return TurnPulsesMilli(deg*1000U);
+}
+static uint8_t Direction(Action action,uint8_t i) {
   /* User-confirmed C5.2 translation frame, expressed in C5.1 wiring actions:
    * new F=old L, new B=old R, new L=old F, new R=old B.
    * User confirmed the existing yaw directions, so their frames are preserved. */
   static const uint8_t legacy_action[]={LEFT,RIGHT,FORWARD,BACKWARD,TURN_LEFT,TURN_RIGHT};
   uint8_t addr=(uint8_t)(i+1U),rev=0U;
-  switch (legacy_action[route.action]) {
+  switch (legacy_action[action]) {
     case FORWARD: rev=CHASSIS_FORE_AFT_REVERSED; break;
     case BACKWARD: rev=1U^CHASSIS_FORE_AFT_REVERSED; break;
     case LEFT: rev=addr==CHASSIS_FRONT_LEFT_ADDR || addr==CHASSIS_REAR_RIGHT_ADDR; break;
@@ -131,6 +147,19 @@ static uint8_t Direction(uint8_t i) {
     case TURN_LEFT: rev=addr==CHASSIS_FRONT_LEFT_ADDR || addr==CHASSIS_REAR_LEFT_ADDR; break;
   }
   return direction_base[i]^rev;
+}
+static void Route1Event(const RouteStep *entry) {
+  unsigned action=entry->action;
+  if (action==R_SCAN) {
+    route.phase=WAIT_QR;
+    Log("ROUTE%u: check QR.\r\n",route.path);
+  } else {
+    static const char *const names[]={"raw","rough","temp"};
+    route.phase=entry->group && action!=R_RAW?WAIT_WORK:WAIT_OPERATOR;
+    AppConsole_ClearInput(); /* queued pre-arrival 'next' is not consent */
+    Log("ROUTE%u %s: %s\r\n",route.path,names[action-R_RAW],
+        action==R_RAW && entry->group?"place material; route next when clear.":"station.");
+  }
 }
 static void BeginStep(void) {
   uint64_t nominal; RouteStep entry={0};
@@ -142,23 +171,17 @@ static void BeginStep(void) {
      * queued or partial frame through arrival and encoder/settle confirmation. */
     if (entry.flags & R_CLEAR_QR) QrBridge_Clear();
     if (a>=R_SCAN) {
-      if (a==R_SCAN) {
-        route.phase=WAIT_QR; route.deadline=HAL_GetTick()+ROUTE1_QR_TIMEOUT_MS;
-        Log("ROUTE%u: check QR.\r\n",route.path);
-      } else {
-        static const char *const names[]={"raw","rough","temp"};
-        route.phase=entry.group && a!=R_RAW?WAIT_WORK:WAIT_OPERATOR;
-        AppConsole_ClearInput(); /* queued pre-arrival 'next' is not consent */
-        Log("ROUTE%u %s: %s\r\n",route.path,names[a-R_RAW],
-            a==R_RAW && entry.group?"place material; route next when clear.":"station.");
-      }
+      static const RouteStation stations[]={ROUTE_SCAN,ROUTE_RAW,ROUTE_ROUGH,ROUTE_TEMP};
+      if (route.path==1U) Heading_ObserveArrival(stations[a-R_SCAN],a==R_SCAN?0U:1U);
+      Route1Event(&entry);
       return;
     }
     route.action=(Action)a;
     if (a>=TURN_LEFT) route.angle=entry.value;
     else route.distance=entry.value;
   } else if (route.square==3U) {
-    if (!RouteLibrary_LegStep(route.from,route.to,route.step,&entry)) { Fail("invalid mission leg"); return; }
+    if (route.step>=route.count) { Fail("invalid mission leg"); return; }
+    entry=mission_leg[route.step];
     if (entry.flags & R_CLEAR_QR) QrBridge_Clear();
     route.action=(Action)entry.action;
     if (route.action>=TURN_LEFT) route.angle=entry.value;
@@ -175,112 +198,173 @@ static void BeginStep(void) {
     (unsigned)route.count,ActionName(route.action),(unsigned long)(route.action>=TURN_LEFT?route.angle:route.distance),
     route.action>=TURN_LEFT?"deg":"mm",(unsigned long)route.pulses,(unsigned long)route.rpm);
 }
+static void FinishPlan(void) {
+  route.phase=IDLE;
+  /* Mission legs (square=3), trims and standalone moves are not a full run. */
+  if (route.square==3U) leg_completed=1U;
+  if (route.square==2U && route.path==1U) {
+    Heading_ObserveArrival(ROUTE_HOME,0U);
+    Heading_EndRun();
+    QrBridge_ShowResults();
+  }
+  Print("DONE: verify ground pose.\r\n> ");
+}
 static void ContinuePlan(void) {
-  if (++route.step>=route.count) { route.phase=IDLE; Print("DONE: verify ground pose.\r\n> "); }
-  else BeginStep();
+  if (route.square>=2U && route.action>=TURN_LEFT)
+    Heading_PlannedTurn((uint8_t)route.action,(uint16_t)route.angle);
+  uint8_t approach=route.square==3U && (mission_leg[route.step].flags & R_HEADING_ROUGH_APPROACH);
+  ++route.step;
+  if (approach) {
+    route.phase=WAIT_HEADING;
+    Heading_RoughApproach(route.batch);
+    if (Heading_IsBusy()) return;
+  }
+  if (route.step<route.count) BeginStep();
+  else FinishPlan();
 }
 static void ResumeRoute1(void) {
-  if(route.step+1U>=route.count) { route.step=route.count; route.phase=IDLE; Print("DONE: verify ground pose.\r\n> "); return; }
+  if(route.step+1U>=route.count) { route.step=route.count; FinishPlan(); return; }
   ++route.step; route.index=0U; route.phase=PREFLIGHT_STOP;
   route.deadline=HAL_GetTick()+15000U; /* recheck all drivers after a wait */
 }
-static uint8_t DisplacementMatches(uint8_t i) {
-  int64_t delta=route.position[i]-route.baseline[i];
-  uint64_t expected=((uint64_t)route.pulses*65536U+CHASSIS_PULSES_PER_REV/2U)/CHASSIS_PULSES_PER_REV;
+static uint8_t DisplacementMatches(const Route *move,uint8_t i) {
+  int64_t delta=move->position[i]-move->baseline[i];
+  uint64_t expected=((uint64_t)move->pulses*65536U+CHASSIS_PULSES_PER_REV/2U)/CHASSIS_PULSES_PER_REV;
   uint64_t actual=(uint64_t)(delta<0?-delta:delta),tol=expected/4U;
   if (tol>CHASSIS_POSITION_TOLERANCE) tol=CHASSIS_POSITION_TOLERANCE;
   if (tol<2U) tol=2U;
   return actual>=expected-tol && actual<=expected+tol;
 }
-static void RoutePoll(void) {
+static void RoutePoll(Route *move) {
   uint32_t now=HAL_GetTick(); uint8_t f[13]; int result;
-  if (!Busy()) return;
-  if (route.phase==WAIT_OPERATOR || route.phase==WAIT_WORK) return; /* work has its own timeout */
-  if (route.phase!=ABORTING && Due(now,route.deadline)) { Fail("step timeout"); return; }
-  if (route.phase==WAIT_QR) {
-    char task[16];
-    if (QrBridge_GetCode(task,NULL,NULL)) { Log("ROUTE%u QR OK.\r\n",route.path); ResumeRoute1(); }
+  if (move->phase==IDLE || move->phase==FAULT) return;
+  if (move->phase==WAIT_OPERATOR || move->phase==WAIT_WORK) return; /* work has its own timeout */
+  if (move->phase==WAIT_HEADING) {
+    if (!Heading_IsBusy()) BeginStep();
     return;
   }
-  if (route.phase==PAUSE) {
-    if (!Due(now,route.next_at)) return;
-    ContinuePlan();
+  if (move->phase!=ABORTING && move->phase!=WAIT_QR && Due(now,move->deadline)) { Fail("step timeout"); return; }
+  if (move->phase==WAIT_QR) {
+    char task[16];
+    if (QrBridge_GetRouteCode(task)) { Log("ROUTE%u QR OK.\r\n",move->path); ResumeRoute1(); }
+    return;
+  }
+  if (move->phase==PAUSE) {
+    if (!Due(now,move->next_at)) return;
+    if (move==&heading_trim) {
+      move->phase=IDLE;
+      Heading_TrimComplete(1U);
+    } else ContinuePlan();
     return;
   }
   if (exchange.done) {
     result=TakeReply();
-    if (route.phase==ABORTING) {
-      if (result<0) route.stop_failed=1U;
-      if (++route.index==4U) {
-        route.phase=(route.abort_fault || route.stop_failed)?FAULT:IDLE;
-        Print(route.stop_failed?"STOP ACK missing; inspect motors.\r\n> ":"STOP ACK M1..4.\r\n> ");
+    if (move->phase==ABORTING) {
+      if (result<0) move->stop_failed=1U;
+      if (++move->index==4U) {
+        move->phase=(move->abort_fault || move->stop_failed)?FAULT:IDLE;
+        if (!move->stop_failed) Heading_WheelsSettling();
+        Print(move->stop_failed?"STOP ACK missing; inspect motors.\r\n> ":"STOP ACK M1..4.\r\n> ");
       } return;
     }
     if (result<0) { Fail("missing/invalid reply or rejected command"); return; }
-    switch (route.phase) {
-      case PREFLIGHT_STOP: if (++route.index==4U) { route.index=0U; route.phase=CONFIG; } break;
+    switch (move->phase) {
+      case CANCEL_PRELOAD:
+        if (++move->index==4U) {
+          move->phase=IDLE;
+          Heading_TrimComplete(0U);
+        }
+        break;
+      case PREFLIGHT_STOP: if (++move->index==4U) { move->index=0U; move->phase=CONFIG; } break;
       case CONFIG:
         if (exchange.reply[2]!=0x21U || exchange.reply[3]!=0x15U || exchange.reply[4]!=0x19U ||
             exchange.reply[6]!=2U || exchange.reply[9]!=(uint8_t)CHASSIS_MICROSTEPS || exchange.reply[21]!=0U ||
             (exchange.reply[22]!=1U && exchange.reply[22]!=3U)) { Fail("Emm/1.8deg/microsteps/UART/6B/reply mismatch"); return; }
         /* Read-only diagnostic; never silently rewrite the driver's settings. */
-        if (exchange.reply[10]!=1U) Log("M%u interpolation not ON\r\n",(unsigned)(route.index+1U));
-        if (++route.index==4U) { route.index=0U; route.phase=OPTIONS; } break;
+        if (exchange.reply[10]!=1U) Log("M%u interpolation not ON\r\n",(unsigned)(move->index+1U));
+        if (++move->index==4U) { move->index=0U; move->phase=OPTIONS; } break;
       case OPTIONS: {
         uint16_t bits=((uint16_t)exchange.reply[2]<<8)|exchange.reply[3];
         if ((bits&0x87U)!=6U) { Fail("Emm/1.8deg/RPM-scaling mismatch"); return; }
-        if (++route.index==4U) { route.index=0U; route.phase=MOTOR_ENABLE; } break;
+        if (++move->index==4U) { move->index=0U; move->phase=MOTOR_ENABLE; } break;
       }
-      case MOTOR_ENABLE: if (++route.index==4U) BeginStep(); break;
+      case MOTOR_ENABLE:
+        if (++move->index==4U) {
+          if (move==&heading_trim) {
+            move->phase=BASELINE;
+            move->index=move->arrived=move->stable=0U;
+            speed_mask=0U;
+          } else BeginStep();
+        }
+        break;
       case BASELINE:
         if (exchange.reply[2]>1U) { Fail("invalid position sign"); return; }
-        route.baseline[route.index]=DecodePosition();
-        speed_previous[route.index]=route.baseline[route.index]; speed_tick[route.index]=now;
-        if (++route.index==4U) { route.index=0U; route.phase=LOAD; } break;
-      case LOAD: if (++route.index==4U) { route.index=0U; route.phase=TRIGGER; } break;
+        move->baseline[move->index]=DecodePosition();
+        speed_previous[move->index]=move->baseline[move->index]; speed_tick[move->index]=now;
+        if (++move->index==4U) { move->index=0U; move->phase=LOAD; } break;
+      case LOAD: if (++move->index==4U) { move->index=0U; move->phase=TRIGGER; } break;
       case WAIT_STATE:
-        route.flags[route.index]=exchange.reply[2];
+        move->flags[move->index]=exchange.reply[2];
         if (!(exchange.reply[2]&1U) || (exchange.reply[2]&0x0CU)) { Fail("motor disabled or stall flag"); return; }
-        route.phase=WAIT_POSITION; break;
+        move->phase=WAIT_POSITION; break;
       case WAIT_POSITION:
         if (exchange.reply[2]>1U) { Fail("invalid position sign"); return; }
-        route.position[route.index]=DecodePosition();
-        SpeedSample(route.index,route.position[route.index],now);
-        if ((route.flags[route.index]&2U) && DisplacementMatches(route.index)) route.arrived|=(uint8_t)(1U<<route.index);
-        if (++route.index==4U) {
-          SpeedReport(now);
-          route.index=0U; if (route.arrived==15U) ++route.stable; else route.stable=0U; route.arrived=0U;
-          if (route.stable>=2U) { route.phase=PAUSE; route.next_at=now+CHASSIS_SETTLE_MS;
-            Print("M1..4 encoders verified.\r\n");
-            /* Magnitudes are already bounded by DisplacementMatches here.
+        move->position[move->index]=DecodePosition();
+        SpeedSample(move->index,move->position[move->index],now);
+        if ((move->flags[move->index]&2U) && (move->route_motion || move->square>=2U || DisplacementMatches(move,move->index))) move->arrived|=(uint8_t)(1U<<move->index);
+        if (++move->index==4U) {
+          SpeedReport(move,now);
+          move->index=0U; if (move->arrived==15U) ++move->stable; else move->stable=0U; move->arrived=0U;
+          if (move->stable>=2U) { move->phase=PAUSE; move->next_at=now+CHASSIS_SETTLE_MS;
+            Heading_WheelsSettling();
+            Print(move->route_motion || move->square>=2U?"M1..4 driver arrival; route encoder checks OFF.\r\n":"M1..4 encoders verified.\r\n");
+            /* Route encoder values are diagnostic only; arrival comes from
+             * driver flags. Raw manual commands still use DisplacementMatches.
              * Signs are diagnostic: driver encoder polarity is not calibrated.
              * Wheel travel does not measure vehicle heading or ground slip. */
             for (uint8_t i=0U;i<4U;++i) Log("M%u delta=%ld counts\r\n",(unsigned)(i+1U),
-                (long)(route.position[i]-route.baseline[i]));
+                (long)(move->position[i]-move->baseline[i]));
             return; }
         }
-        route.phase=WAIT_STATE; route.next_at=now+25U; break;
+        move->phase=WAIT_STATE; move->next_at=now+25U; break;
       default: break;
     } return;
   }
   if (exchange.busy || !Due(now,bus_ready)) return;
-  if ((route.phase==WAIT_STATE || route.phase==WAIT_POSITION) && !Due(now,route.next_at)) return;
-  f[0]=(uint8_t)(route.index+1U); f[2]=0x6BU;
-  switch (route.phase) {
-    case PREFLIGHT_STOP: case ABORTING: f[1]=0xFEU; f[2]=0x98U; f[3]=0U; f[4]=0x6BU; ExchangeStart(f,5U,4U,0U); break;
+  if (move==&heading_trim && move->phase<=TRIGGER && !Heading_TriggerAllowed()) {
+    if (move->phase==TRIGGER || (move->phase==LOAD && move->index)) {
+      /* Stop each armed driver. Any following sync still requires four fresh
+         and acknowledged LOAD frames, so a stale target cannot be triggered. */
+      move->phase=CANCEL_PRELOAD;
+      move->index=0U;
+      move->deadline=now+HEADING_TRIM_BUDGET_MS;
+    } else {
+      move->phase=IDLE;
+      Heading_TrimComplete(0U);
+    }
+    return;
+  }
+  if (trim_hold && move->phase==TRIGGER) return;
+  if ((move->phase==WAIT_STATE || move->phase==WAIT_POSITION) && !Due(now,move->next_at)) return;
+  f[0]=(uint8_t)(move->index+1U); f[2]=0x6BU;
+  switch (move->phase) {
+    case PREFLIGHT_STOP: case ABORTING: case CANCEL_PRELOAD:
+      f[1]=0xFEU; f[2]=0x98U; f[3]=0U; f[4]=0x6BU; ExchangeStart(f,5U,4U,0U); break;
     case CONFIG: f[1]=0x42U; f[2]=0x6CU; f[3]=0x6BU; ExchangeStart(f,4U,33U,0U); break;
     case OPTIONS: f[1]=0x1AU; ExchangeStart(f,3U,5U,0U); break;
     case MOTOR_ENABLE: f[1]=0xF3U; f[2]=0xABU; f[3]=1U; f[4]=0U; f[5]=0x6BU; ExchangeStart(f,6U,4U,0U); break;
     case BASELINE: case WAIT_POSITION: f[1]=0x36U; ExchangeStart(f,3U,8U,0U); break;
     case LOAD:
-      f[1]=0xFDU; f[2]=Direction(route.index); f[3]=(uint8_t)(route.rpm>>8); f[4]=(uint8_t)route.rpm; f[5]=CHASSIS_ACCELERATION;
-      f[6]=(uint8_t)(route.pulses>>24); f[7]=(uint8_t)(route.pulses>>16); f[8]=(uint8_t)(route.pulses>>8); f[9]=(uint8_t)route.pulses;
+      f[1]=0xFDU; f[2]=Direction(move->action,move->index); f[3]=(uint8_t)(move->rpm>>8); f[4]=(uint8_t)move->rpm; f[5]=CHASSIS_ACCELERATION;
+      f[6]=(uint8_t)(move->pulses>>24); f[7]=(uint8_t)(move->pulses>>16); f[8]=(uint8_t)(move->pulses>>8); f[9]=(uint8_t)move->pulses;
       f[10]=2U; f[11]=1U; f[12]=0x6BU; ExchangeStart(f,13U,4U,0U); break;
     case TRIGGER:
+      Heading_WheelsMoving((uint8_t)(move->square>=2U && move->action>=TURN_LEFT));
       f[0]=0U; f[1]=0xFFU; f[2]=0x66U; f[3]=0x6BU;
       if (HAL_UART_Transmit(motor,f,4U,10U)!=HAL_OK) { Fail("trigger transmit failed"); return; }
-      Log("CHASSIS RUN %u/%u\r\n",(unsigned)(route.step+1U),(unsigned)route.count);
-      route.phase=WAIT_STATE; route.next_at=now+100U; bus_ready=now+3U; break;
+      if (move==&heading_trim) Heading_TrimTriggered();
+      Log("CHASSIS RUN %u/%u\r\n",(unsigned)(move->step+1U),(unsigned)move->count);
+      move->phase=WAIT_STATE; move->next_at=now+100U; bus_ready=now+3U; break;
     case WAIT_STATE: f[1]=0x3AU; ExchangeStart(f,3U,4U,0U); break;
     default: break;
   }
@@ -306,6 +390,11 @@ static void StartRoute(Action a,uint32_t value,uint8_t square,uint8_t path) {
   if (route.phase==FAULT) { Print("Fault latched; inspect then clearfault.\r\n"); return; }
   if (Busy() || exchange.busy || exchange.done) { Print("Busy. Use status or stopall.\r\n"); return; }
   if ((square || a>=TURN_LEFT) && (!length_mm || !width_mm)) { Print("Set measured geometry L W.\r\n"); return; }
+  if (square<2U) {
+    Heading_ManualMovement();
+    Heading_WheelsMoving(0U);
+  }
+  leg_completed=0U;
   memset(&route,0,sizeof(route)); route.phase=PREFLIGHT_STOP; route.action=a; route.requested_action=a; route.square=square; route.path=path;
   route.count=square==2U?RouteLibrary_Count(path):(square?8U:1U);
   route.distance=a<TURN_LEFT?value:0U; route.angle=square?90U:value;
@@ -393,9 +482,12 @@ static void ProcessLine(void) {
 }
 
 void MotorBench_Init(UART_HandleTypeDef *c,UART_HandleTypeDef *m) {
+  trim_hold=0U;
   speed_sequence=speed_report=0U; speed_mask=0U;
   memset(speed_previous,0,sizeof(speed_previous)); memset(speed_tick,0,sizeof(speed_tick)); memset(speed_rpm_milli,0,sizeof(speed_rpm_milli));
   (void)c; motor=m; Emm_Init(&bus,m,CHASSIS_REPLY_TIMEOUT_MS);
+  memset(&heading_trim,0,sizeof(heading_trim));
+  leg_completed=0U;
   memset(&route,0,sizeof(route)); address=1U; RouteLibrary_Init();
   length_mm=CHASSIS_LENGTH_MM; width_mm=CHASSIS_WIDTH_MM;
   linear_rpm=CHASSIS_DEFAULT_LINEAR_RPM; turn_rpm=CHASSIS_DEFAULT_TURN_RPM;
@@ -403,12 +495,18 @@ void MotorBench_Init(UART_HandleTypeDef *c,UART_HandleTypeDef *m) {
 }
 void MotorBench_Poll(void) {
   if (motor_error && Busy() && route.phase!=ABORTING) { motor_error=0U; Fail("motor UART RX error/overflow"); }
-  ExchangePoll(); PrintRawReply(); RoutePoll(); }
+  ExchangePoll(); PrintRawReply();
+  RoutePoll(heading_trim.phase!=IDLE?&heading_trim:&route);
+}
 void MotorBench_Command(const char *command) {
   if (!command || strlen(command)>=sizeof(line)) { Print("Command too long.\r\n"); return; }
   memcpy(line,command,strlen(command)+1U); ProcessLine();
 }
 uint8_t MotorBench_IsBusy(void) { return (uint8_t)(Busy() || exchange.busy || exchange.done || !Due(HAL_GetTick(),bus_ready)); }
+uint8_t MotorBench_WheelsStopped(void) {
+  return heading_trim.phase==IDLE && route.phase!=WAIT_STATE && route.phase!=WAIT_POSITION &&
+         route.phase!=ABORTING && !(route.phase==FAULT && route.stop_failed);
+}
 uint8_t MotorBench_HasFault(void) { return (uint8_t)(route.phase==FAULT || (route.phase==ABORTING && route.abort_fault)); }
 const char *MotorBench_LivePhase(uint8_t *path,uint8_t *step,uint8_t *count) {
   *path=route.path;
@@ -429,34 +527,76 @@ uint8_t MotorBench_WorkGroup(void) {
 void MotorBench_CompleteWork(void) { if (route.phase==WAIT_WORK) ResumeRoute1(); }
 uint8_t MotorBench_StartPath(uint8_t id) {
   if(MotorBench_IsBusy() || MotorBench_HasFault() || !RouteLibrary_Validate(id)) return 0U;
-  StartRoute(FORWARD,0U,2U,id); return route.phase==PREFLIGHT_STOP;
-}
-uint8_t MotorBench_StartLeg(RouteStation from,RouteStation to) {
-  uint8_t count=RouteLibrary_LegCount(from,to);
-  if (!count || MotorBench_IsBusy() || MotorBench_HasFault()) return 0U;
-  StartRoute(FORWARD,0U,3U,2U);
-  if (route.phase!=PREFLIGHT_STOP) return 0U;
-  route.from=from; route.to=to; route.count=count;
+  if (id==1U) Heading_StartRun(id);
+  StartRoute(FORWARD,0U,2U,id);
+  if (route.phase!=PREFLIGHT_STOP) {
+    if (id==1U) Heading_EndRun();
+    return 0U;
+  }
+  QrBridge_ShowTaskPage();
   return 1U;
 }
+uint8_t MotorBench_StartLeg(RouteStation from,RouteStation to) {
+  return MotorBench_StartLegFrom(from,to,0,0,0U);
+}
+uint8_t MotorBench_StartLegFrom(RouteStation from,RouteStation to,int16_t right_mm,int16_t forward_mm,uint8_t batch) {
+  if (MotorBench_IsBusy() || MotorBench_HasFault()) return 0U;
+  uint8_t count=RouteLibrary_PlanLeg(from,to,right_mm,forward_mm,mission_leg);
+  if (!count) return 0U;
+  StartRoute(FORWARD,0U,3U,2U);
+  if (route.phase!=PREFLIGHT_STOP) return 0U;
+  route.count=count;
+  route.batch=batch;
+  return 1U;
+}
+uint8_t MotorBench_LegCompleted(void) { return leg_completed; }
+
+uint8_t MotorBench_StartHeadingTrim(int32_t mdeg,uint16_t rpm,uint32_t *pulses) {
+  if (!mdeg || mdeg< -HEADING_TRIM_LIMIT_MDEG || mdeg>HEADING_TRIM_LIMIT_MDEG ||
+      (rpm!=HEADING_SLOW_RPM && rpm!=HEADING_FAST_RPM) || !length_mm || !width_mm ||
+      heading_trim.phase!=IDLE || (route.phase!=IDLE && route.phase!=WAIT_HEADING) ||
+      trim_hold || exchange.busy || exchange.done || !Due(HAL_GetTick(),bus_ready)) return 0U;
+  uint32_t count=TurnPulsesMilli((uint32_t)(mdeg<0?-mdeg:mdeg));
+  if (!count) return 0U;
+  memset(&heading_trim,0,sizeof(heading_trim));
+  heading_trim.phase=PREFLIGHT_STOP;
+  heading_trim.action=mdeg<0?TURN_LEFT:TURN_RIGHT;
+  heading_trim.rpm=rpm;
+  heading_trim.pulses=count;
+  heading_trim.count=heading_trim.route_motion=1U;
+  heading_trim.deadline=HAL_GetTick()+HEADING_TRIM_BUDGET_MS;
+  *pulses=count;
+  return 1U;
+}
+
 static uint8_t StartTranslation(int16_t signed_mm,Action positive,Action negative,
                                 uint32_t minimum,uint32_t maximum) {
   uint32_t distance=(uint32_t)(signed_mm<0?-(int32_t)signed_mm:signed_mm);
   if (distance<minimum || distance>maximum || MotorBench_IsBusy() || MotorBench_HasFault()) return 0U;
   StartRoute(signed_mm>0?positive:negative,distance,0U,0U);
+  route.route_motion=1U;
   return route.phase==PREFLIGHT_STOP;
 }
 
-uint8_t MotorBench_Shift(int16_t right_mm) { return StartTranslation(right_mm,RIGHT,LEFT,10U,300U); }
+uint8_t MotorBench_Shift(int16_t right_mm) { return StartTranslation(right_mm,RIGHT,LEFT,10U,3000U); }
 
 uint8_t MotorBench_TrimShift(int16_t right_mm) {
-  if (!StartTranslation(right_mm,RIGHT,LEFT,1U,100U)) return 0U;
-  route.rpm=10U;
+  if (!StartTranslation(right_mm,RIGHT,LEFT,1U,3000U)) return 0U;
+  route.rpm=MotorBench_TrimSpeed(right_mm);
   return 1U;
 }
 
 uint8_t MotorBench_TrimTravel(int16_t forward_mm) {
-  if (!StartTranslation(forward_mm,FORWARD,BACKWARD,1U,30U)) return 0U;
-  route.rpm=10U;
+  if (!StartTranslation(forward_mm,FORWARD,BACKWARD,1U,CHASSIS_VISION_FORWARD_MAX_MM)) return 0U;
+  route.rpm=MotorBench_TrimSpeed(forward_mm);
   return 1U;
+}
+
+uint16_t MotorBench_TrimSpeed(int16_t mm) {
+  uint32_t distance=(uint32_t)(mm<0?-(int32_t)mm:mm);
+  return distance<=CHASSIS_VISION_FINE_MM?CHASSIS_VISION_FINE_RPM:CHASSIS_VISION_COARSE_RPM;
+}
+void MotorBench_HoldTrim(uint8_t hold) { trim_hold=hold; }
+uint8_t MotorBench_TrimPrepared(void) {
+  return trim_hold && route.phase==TRIGGER && !exchange.busy && !exchange.done && Due(HAL_GetTick(),bus_ready);
 }

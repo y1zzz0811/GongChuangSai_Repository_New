@@ -8,6 +8,8 @@ static MissionRequest request;
 static MissionState state;
 static uint8_t stage,begun,has_code,home,grabs,places;
 static uint32_t started,step_started,elapsed_ms;
+static uint32_t budget_started,wait_accounted_at;
+static uint8_t vision_waiting;
 static uint32_t total_limit,request_limit;
 static const MissionOp stages[]={GO_QR,READ_QR,GO_RAW,LOAD_RAW,GO_ROUGH,PLACE_ROUGH,RELOAD_ROUGH,GO_TEMP,PLACE_TEMP,GO_RAW,LOAD_RAW,GO_ROUGH,PLACE_ROUGH,RELOAD_ROUGH,GO_TEMP,PLACE_TEMP,GO_HOME};
 static uint8_t ItemOp(MissionOp op) { return (uint8_t)(op==LOAD_RAW || op==PLACE_ROUGH || op==RELOAD_ROUGH || op==PLACE_TEMP); }
@@ -58,7 +60,8 @@ static uint8_t Start(uint32_t total_ms,uint32_t request_ms) {
   }
   memset(&code,0,sizeof(code)); memset(&request,0,sizeof(request));
   total_limit=total_ms; request_limit=request_ms;
-  stage=begun=has_code=grabs=places=0U; elapsed_ms=0U; state=MISSION_RUNNING; started=step_started=HAL_GetTick(); MakeRequest();
+  stage=begun=has_code=grabs=places=vision_waiting=0U; elapsed_ms=0U; state=MISSION_RUNNING;
+  started=step_started=budget_started=wait_accounted_at=HAL_GetTick(); MakeRequest();
   return 1U;
 }
 uint8_t Mission_Start(void) { return Start(180000U,0U); }
@@ -66,12 +69,27 @@ uint8_t Mission_StartCommissioning(uint32_t total_ms,uint32_t request_ms) {
   if (!request_ms || request_ms>total_ms) return 0U;
   return Start(total_ms,request_ms);
 }
+static void AccountVisionWait(uint32_t now) {
+  if (state==MISSION_RUNNING && vision_waiting) {
+    uint32_t delta=now-wait_accounted_at;
+    budget_started+=delta;
+    step_started+=delta;
+  }
+  wait_accounted_at=now;
+}
+void Mission_SetVisionWaiting(uint8_t waiting) {
+  AccountVisionWait(HAL_GetTick());
+  vision_waiting=(uint8_t)(state==MISSION_RUNNING && waiting);
+}
 void Mission_Poll(void) {
   PortResult result; uint32_t now=HAL_GetTick();
   if (state!=MISSION_RUNNING) return;
-  if (now-started>=total_limit ||
-      now-step_started>=(request_limit?request_limit:((request.op==LOAD_RAW)?23000U:14000U)) ||
-      !ports.ready || ports.ready()!=SERVICE_ALL) { Mission_Stop(1U); return; }
+  AccountVisionWait(now);
+  if (now-budget_started>=total_limit) { App_Print("MISSION: total execution timeout.\r\n"); Mission_Stop(1U); return; }
+  if (now-step_started>=(request_limit?request_limit:((request.op==LOAD_RAW)?23000U:14000U))) {
+    App_Print("MISSION: operation execution timeout.\r\n"); Mission_Stop(1U); return;
+  }
+  if (!ports.ready || ports.ready()!=SERVICE_ALL) { App_Print("MISSION: service unavailable.\r\n"); Mission_Stop(1U); return; }
   if (!begun) { begun=1U; result=ports.begin(&request); }
   else result=ports.poll(&request);
   if (result==PORT_ERROR) { Mission_Stop(1U); return; }
@@ -94,7 +112,7 @@ void Mission_Stop(uint8_t fault) {
 }
 void Mission_Reset(void) {
   if (state==MISSION_RUNNING) return;
-  state=MISSION_IDLE; stage=begun=has_code=grabs=places=0U; elapsed_ms=0U; memset(&code,0,sizeof(code)); memset(&request,0,sizeof(request));
+  state=MISSION_IDLE; stage=begun=has_code=grabs=places=vision_waiting=0U; elapsed_ms=0U; memset(&code,0,sizeof(code)); memset(&request,0,sizeof(request));
 }
 uint8_t Mission_SetHome(uint8_t h) { if (state==MISSION_RUNNING || h<1U || h>2U) return 0U; home=h; return 1U; }
 MissionState Mission_GetState(void) { return state; }

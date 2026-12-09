@@ -1,1 +1,8 @@
+MDK-ARM/F407_Competition/
+MDK-ARM/RTE/
+MDK-ARM/DebugConfig/
+MDK-ARM/*.log
+MDK-ARM/*.uvguix.*
+MDK-ARM/*.uvoptx
+MDK-ARM/size_report.json
 Tests/host/*.exe

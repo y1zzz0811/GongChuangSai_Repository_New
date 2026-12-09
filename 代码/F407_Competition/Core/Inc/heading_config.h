@@ -1,0 +1,32 @@
+#ifndef HEADING_CONFIG_H
+#define HEADING_CONFIG_H
+
+/* Match the installed module and confirm both turn signs in the test area. */
+#define IMU_ADDRESS_7BIT 0x50U
+#define IMU_RIGHT_TURN_SIGN (-1) /* +Z up, CCW-positive module convention */
+#define IMU_SAMPLE_MS 20U
+#define IMU_FRESH_MS 100U
+#define IMU_TRANSFER_MS 35U
+#define IMU_RETRY_MS 50U
+#define IMU_RETRY_MAX_MS 500U
+#define IMU_ALGORITHM_6_AXIS 1U
+#define IMU_RATE_100_HZ 9U
+
+#define HEADING_TRIGGER_MDEG 1000
+#define HEADING_TOLERANCE_MDEG 500
+#define HEADING_STILL_MDPS 500
+#define HEADING_MAX_BIAS_MDPS 2000
+#define HEADING_RESPONSE_NOISE_MDEG 80
+#define HEADING_RESPONSE_OVERSHOOT_MDEG 1500
+#define HEADING_INITIAL_LIMIT_MDEG 5000
+#define HEADING_TRIM_LIMIT_MDEG 2000
+#define HEADING_TOTAL_TRIM_MDEG 6000
+/* Measured angle / commanded angle, in per mille. Commission both directions. */
+#define HEADING_LEFT_RESPONSE_PERMILLE 1000
+#define HEADING_RIGHT_RESPONSE_PERMILLE 1000
+#define HEADING_SLOW_RPM 5U
+#define HEADING_FAST_RPM 10U
+#define HEADING_BUDGET_MS 4000U
+#define HEADING_TRIM_BUDGET_MS 2000U
+
+#endif

@@ -12,6 +12,7 @@ static uint16_t tray_positions[3];
 static TIM_HandleTypeDef *pwm;
 static uint16_t claw_open,claw_close;
 static uint32_t last_tick;
+static uint32_t output_changed_at[2];
 static uint8_t ready,fault;
 static uint8_t Valid(uint32_t v) { return (uint8_t)(v>=SERVO_MIN_US && v<=SERVO_MAX_US); }
 /* State/API destinations use presets; raw debugging and ramps use bounds. */
@@ -28,6 +29,7 @@ static void Write(unsigned i,uint16_t us) {
   /* Last barrier for a future internal caller/math error. User-invalid inputs
    * are rejected earlier without changing either output or target. */
   if (us && !Allowed(i,us)) { fault=1U; us=0U; channels[i].target=0U; channels[i].fraction=0U; }
+  if (channels[i].current!=us) output_changed_at[i]=HAL_GetTick();
   channels[i].current=us;
   if (pwm) __HAL_TIM_SET_COMPARE(pwm,i==0U?TIM_CHANNEL_1:TIM_CHANNEL_2,us);
 }
@@ -61,6 +63,11 @@ void Servo_Init(TIM_HandleTypeDef *timer) {
 }
 uint8_t Servo_HasFault(void) { return fault; }
 uint16_t Servo_OutputUs(uint8_t channel) { return channels[channel].current; }
+uint8_t Servo_OutputSettled(uint8_t channel,uint32_t hold_ms) {
+  return (uint8_t)(channel<2U && ready && !fault && channels[channel].current &&
+      channels[channel].current==channels[channel].target &&
+      HAL_GetTick()-output_changed_at[channel]>=hold_ms);
+}
 uint8_t Servo_IsBusy(void) {
   return (uint8_t)(channels[0].current!=channels[0].target || channels[1].current!=channels[1].target);
 }

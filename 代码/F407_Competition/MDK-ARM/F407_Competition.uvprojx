@@ -455,6 +455,16 @@
               <FilePath>../Core/Src/competition.c</FilePath>
             </File>
             <File>
+              <FileName>imu.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/imu.c</FilePath>
+            </File>
+            <File>
+              <FileName>heading.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/heading.c</FilePath>
+            </File>
+            <File>
               <FileName>mission.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Core/Src/mission.c</FilePath>
@@ -469,6 +479,11 @@
               <FileType>1</FileType>
               <FilePath>../Core/Src/servo.c</FilePath>
             </File>
+            <File>
+              <FileName>light_ws2812.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Core/Src/light_ws2812.c</FilePath>
+            </File>
           </Files>
         </Group>
         <Group>
@@ -478,6 +493,11 @@
               <FileName>stm32f4xx_hal_uart.c</FileName>
               <FileType>1</FileType>
               <FilePath>../Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_uart.c</FilePath>
+            </File>
+            <File>
+              <FileName>stm32f4xx_hal_i2c.c</FileName>
+              <FileType>1</FileType>
+              <FilePath>../Drivers/STM32F4xx_HAL_Driver/Src/stm32f4xx_hal_i2c.c</FilePath>
             </File>
             <File>
               <FileName>stm32f4xx_hal_rcc.c</FileName>

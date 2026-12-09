@@ -10,6 +10,9 @@ void Servo_Stop(void);
 uint8_t Servo_HasFault(void);
 uint8_t Servo_IsBusy(void); /* output ramp pending, NOT physical arrival */
 uint16_t Servo_OutputUs(uint8_t channel); /* index 0=S1, 1=S2 */
+/* PWM has held its target for at least hold_ms; NOT physical arrival feedback.
+ * Unknown/off outputs, faults and ramps never satisfy this check. */
+uint8_t Servo_OutputSettled(uint8_t channel,uint32_t hold_ms);
 void Servo_Poll(void);
 uint8_t Servo_ClawReady(void);
 uint8_t Servo_Claw(uint8_t close);

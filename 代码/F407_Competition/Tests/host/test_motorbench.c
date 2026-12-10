@@ -100,6 +100,9 @@ void Competition_Command(const char *s) {
 void Competition_Stop(const char *s,uint8_t f) { MotorBench_Stop(s,f); }
 void ArmBench_OnRx(UART_HandleTypeDef *u) { (void)u; }
 void ArmBench_OnError(UART_HandleTypeDef *u) { (void)u; }
+uint8_t ArmBench_IsBusy(void) { return 0U; }
+uint8_t ArmBench_IsArmed(void) { return 1U; }
+uint8_t ArmBench_RouteReady(void) { return 1U; }
 static void tick(unsigned milliseconds) {
   while (milliseconds--) { ++clock_ms; update_models(); AppConsole_Poll(); MotorBench_Poll(); QrBridge_Poll(); }
 }

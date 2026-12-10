@@ -1,0 +1,439 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#123b38"><meta name="description" content="F407 智能物流小车调试工作台">
+  <title>小车调试工作台 · C6.67</title><link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<aside class="sidebar">
+  <a class="brand" href="#overview"><span class="brand-icon">⌘</span><span>小车调试<span class="brand-sub">MOTION LAB / C6.67</span></span></a>
+  <div class="nav-label">工作空间</div>
+  <nav aria-label="主导航">
+    <button data-page="overview" class="active"><span>◫</span> 调试总览</button>
+    <button data-page="chassis"><span>✥</span> 底盘控制 <small>M1–M4</small></button>
+    <button data-page="arm"><span>⌁</span> 机械臂与舵机 <small>M5–S2</small></button>
+    <button data-page="route"><span>⤳</span> 路线工作室 <small>01 / 02</small></button>
+    <button data-page="vision"><span>◉</span> 视觉与定位</button>
+    <button data-page="console"><span>›_</span> 指令与记录</button>
+  </nav>
+  <div class="sidebar-note"><span class="eyebrow">LOCAL FIRST</span><p>电脑连接小车<br>电脑本地调试</p><span>115200 · 8N1 · CR</span></div>
+  <div class="sidebar-footer">F407 Competition <b>C6.67</b></div>
+</aside>
+<div class="workspace">
+  <header class="topbar"><div><span class="live-dot" id="liveDot"></span><b id="connectionText">设备未连接</b><span id="modeTag" class="tag">离线</span></div><div class="top-actions"><span id="ownerText">尚未取得控制权</span><button id="claimButton">取得控制权</button><button id="connectionSettings">连接设置</button><button id="connectButton" class="primary">连接小车</button></div></header>
+  <main>
+    <div class="heading"><div><div class="eyebrow">ROBOT DEBUGGING WORKSPACE</div><h1 id="pageTitle">调试总览</h1><p id="pageDescription">查看设备状态，进入常用调试项目。</p></div><button class="outline" data-command="status">↻ 查询整车状态</button></div>
+    <div id="globalNotice" class="notice">当前未连接设备。可连接演示设备预览，或连接电脑上的串口进行实车调试。</div>
+    <div id="serviceVersionNotice" class="notice warm" hidden></div>
+    <div id="vehicleStatusHome"></div>
+    <section id="vehicleStatus" class="card vehicle-status" aria-labelledby="vehicleStatusTitle">
+      <div class="card-heading"><div><span class="eyebrow">LIVE VEHICLE STATUS</span><h2 id="vehicleStatusTitle">小车当前状态</h2><p id="statusSource" class="muted small">等待设备回包</p></div>
+        <div class="toolbar servo-reference-actions" id="armReferenceShortcuts" aria-label="舵机参考" hidden>
+          <button type="button" data-servo-reference="1" disabled>建立 S1 参考</button>
+          <button type="button" data-servo-reference="2" disabled>建立 S2 参考</button>
+        </div>
+        <div class="toolbar safety-actions"><button class="primary" data-command="arm on" data-live-action>解锁机械臂 · arm on</button><button data-command="clearfault" data-live-action>清除故障 · clearfault</button></div></div>
+      <div class="safety-status"><div><span>机械臂解锁</span><strong id="armedState" class="status-pill">未知</strong></div><div><span>全车故障</span><strong id="faultState" class="status-pill">未知</strong></div><small id="clearResult" class="muted" role="status"></small></div>
+      <div class="vehicle-groups">
+        <div><h3>底盘 <span id="chassisState" class="tag">—</span></h3><div id="wheelRpmCards" class="rpm-grid"></div><p id="chassisTime" class="muted small"></p></div>
+        <div><h3>机械臂 <span id="armState" class="tag">—</span></h3><div id="armRpmCards" class="rpm-grid"></div><p id="armTime" class="muted small"></p></div>
+      </div>
+      <div class="vehicle-pwm"><b>舵机 PWM</b><span id="servoState">等待回包</span><small id="servoTime" class="muted">脉宽为当前输出</small></div>
+      <div class="vehicle-pwm"><b>设备速度设置</b><span id="vehicleSpeedSettings">点击「查询整车状态」读取</span></div>
+      <p id="faultDetail" class="muted small" hidden></p>
+    </section>
+    <section id="page-overview" class="page">
+      <section class="card overview-status" aria-labelledby="overviewStatusTitle">
+        <h2 id="overviewStatusTitle">设备摘要</h2>
+        <dl>
+          <div><dt>全车故障</dt><dd id="overviewFault">等待回包</dd></div>
+          <div><dt>机械臂</dt><dd id="overviewArm">等待回包</dd></div>
+          <div><dt>S1 夹爪输出</dt><dd id="overviewS1">等待回包</dd></div>
+          <div><dt>S2 托盘输出</dt><dd id="overviewS2">等待回包</dd></div>
+        </dl>
+        <p id="overviewFaultDetail" class="error-text small" hidden></p>
+      </section>
+      <section class="overview-actions" aria-labelledby="overviewActionsTitle">
+        <h2 id="overviewActionsTitle">常用调试</h2>
+        <div class="overview-links">
+          <button data-go="arm"><strong>机械臂与舵机</strong><span>建立 S1 / S2 参考，调试三轴</span></button>
+          <button data-go="chassis"><strong>底盘与陀螺仪</strong><span>小角度测试，定距移动</span></button>
+          <button data-go="vision"><strong>视觉单件</strong><span>抓取、放置、码垛</span></button>
+          <button data-go="route2"><strong>路线 2 / 3</strong><span>双批搬运，互动地图</span></button>
+          <button data-go="route"><strong>路线 1</strong><span>单件搬运，离线推演</span></button>
+          <button data-go="console"><strong>指令与记录</strong><span>查看设备回包，下载日志</span></button>
+        </div>
+      </section>
+    </section>
+    <section id="page-chassis" class="page" hidden>
+      <article id="gyroPanel" class="card gyro-panel" aria-labelledby="gyroTitle">
+        <div class="gyro-header">
+          <h2 id="gyroTitle">陀螺仪调试</h2>
+          <div class="gyro-controls">
+            <button type="button" data-gyro-read disabled>读取状态</button>
+            <button type="button" data-gyro-toggle hidden disabled>开启采集</button>
+            <label class="gyro-mode">模式
+              <select id="gyroMode" disabled>
+                <option value="">等待回读</option>
+                <option value="off">停用航向</option>
+                <option value="monitor">观测</option>
+                <option value="correct">校正</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="gyro-readings">
+          <div><span>IMU 航向角</span><strong id="gyroAngle">—</strong></div>
+          <div><span>Z 轴角速度</span><strong id="gyroRate">—</strong></div>
+        </div>
+        <p id="gyroStatus" role="status" class="muted small">连接主控后读取陀螺仪</p>
+        <p id="gyroSample" class="muted small"></p>
+        <div class="gyro-tools" aria-label="主控航向诊断">
+          <dl>
+            <div><dt>算法</dt><dd id="gyroAlgorithm">—</dd></div>
+            <div><dt>模块输出率</dt><dd id="gyroOutputRate">—</dd></div>
+            <div><dt>主控基准（回读）</dt><dd id="gyroReference">—</dd></div>
+            <div><dt>最近检查相对角</dt><dd id="gyroRelative">—</dd></div>
+          </dl>
+          <div class="gyro-controls">
+            <button type="button" data-gyro-zero disabled>设主控基准</button>
+            <button type="button" data-gyro-check disabled>检查航向</button>
+          </div>
+          <p id="gyroNotice" role="status" class="muted small"></p>
+        </div>
+        <section id="gyroRoute" class="gyro-tools" aria-labelledby="gyroRouteTitle" hidden>
+          <div class="gyro-header">
+            <h3 id="gyroRouteTitle">路线航向</h3>
+            <button type="button" data-gyro-pilot disabled>启用粗加工进站补角</button>
+          </div>
+          <dl>
+            <div><dt>名义角</dt><dd id="gyroTarget">—</dd></div>
+            <div><dt>实测角</dt><dd id="gyroMeasured">—</dd></div>
+            <div><dt>待补角</dt><dd id="gyroError">—</dd></div>
+          </dl>
+          <p id="gyroApproach" class="muted small">进站补角关闭。观测记录可用于核对车头方向。</p>
+        </section>
+        <section class="gyro-tools" aria-labelledby="gyroTestTitle">
+          <h3 id="gyroTestTitle">小角度测试</h3>
+          <form id="gyroTestForm" class="gyro-controls">
+            <label class="gyro-test-angle"><span id="gyroTestLabel">目标角（°，左负右正）</span>
+              <input id="gyroTestAngle" type="number" min="-5" max="5" step="0.001" value="-1" required>
+            </label>
+            <button type="submit" disabled>测试</button>
+          </form>
+          <p id="gyroTestStatus" role="status" class="muted small">先切换到校正模式。</p>
+        </section>
+        <section class="gyro-tools" aria-labelledby="gyroTurnTitle">
+          <div class="gyro-header">
+            <h3 id="gyroTurnTitle">转角对照</h3>
+            <div class="gyro-controls">
+              <button type="button" data-gyro-start disabled>记录起点</button>
+              <button type="button" data-gyro-end disabled>记录终点</button>
+            </div>
+          </div>
+          <dl>
+            <div><dt>起点航向</dt><dd id="gyroTurnStart">—</dd></div>
+            <div><dt>峰值变化</dt><dd id="gyroTurnPeak">—</dd></div>
+            <div><dt>当前／终点变化</dt><dd id="gyroTurnEnd">—</dd></div>
+          </dl>
+          <p id="gyroTurnInfo" class="muted small">在标线处记录起点，转动后等车停稳再记录终点。</p>
+        </section>
+      </article>
+      <div data-light-host="compact" aria-label="底盘调试中的相机补光"></div><div class="two-col">
+      <article class="card"><span class="eyebrow">RELATIVE MOTION</span><h2>底盘定距控制</h2><p class="muted">方向以当前车头为准。每次只发送一条，确认到位再继续。</p><label>平移距离 <span class="unit">mm</span><input id="driveDistance" type="number" min="10" max="3000" step="1" value="100"></label><div class="dpad"><button data-drive="forward">↑<span>前进</span></button><button data-drive="left">←<span>左移</span></button><div>车头 ↑</div><button data-drive="right">→<span>右移</span></button><button data-drive="backward">↓<span>后退</span></button></div><div class="form-row"><label>转向角度 / °<input id="turnAngle" type="number" min="1" max="360" value="30"></label><button data-turn="left">↶ 左转</button><button data-turn="right">↷ 右转</button></div><div id="chassisForms"></div></article>
+      <article class="card"><span class="eyebrow">CALIBRATION & DIAGNOSTICS</span><h2>底盘参数与单轮查询</h2><div id="chassisSettings"></div><div class="notice subtle">标定比例 1000 = 1 倍。串口调整只存 RAM，永久保存需修改 chassis_config.h 并重新编译下载。</div><button data-command="chassis status">查询底盘状态</button></article>
+    </div></section>
+    <section id="page-arm" class="page" hidden><div class="notice warm">所有轴都是从当前位置起算的相对运动。网页无法判断剩余行程；逐轴等待 DONE，再发下一条。</div><div class="toolbar"><button class="primary" data-command="arm on">解锁机械臂 · arm on</button><button data-command="arm off">锁定并全车停止</button><button data-command="arm status">查询机械臂状态</button><button data-command="arm config export">导出机械臂宏到日志</button></div>
+      <article class="card" aria-labelledby="armTrialTitle">
+        <h2 id="armTrialTitle">机械臂动作指令集 · 单件试跑</h2>
+        <p>人工将车摆在对应工位，核对夹爪空载、物料和槽位。试跑包含选槽和完整取放，底盘保持停稳。</p>
+        <label>托盘槽位 <select id="armTrialSlot"><option value="1">1 号槽</option><option value="2">2 号槽</option><option value="3">3 号槽</option></select></label>
+        <div class="toolbar">
+          <button data-arm-trial="raw_load" disabled>原料取料 → 托盘</button>
+          <button data-arm-trial="rough_place" disabled>托盘 → 粗加工放置</button>
+          <button data-arm-trial="rough_pick" disabled>粗加工取回 → 托盘</button>
+          <button data-arm-trial="temp_place" disabled>托盘 → 首层暂存</button>
+          <button data-arm-trial="temp_stack" disabled>托盘 → 第二层码垛</button>
+        </div>
+        <p id="armTrialHint" class="muted small">等待支持试跑的主控回报。</p>
+        <section class="route-action-panel" aria-labelledby="armTrialState">
+          <h3 id="armTrialState">等待选择动作</h3>
+          <p id="armTrialDetail" aria-live="polite"></p>
+          <div class="toolbar">
+            <button id="armTrialOk" class="primary" disabled>现场核对通过</button>
+            <button id="armTrialFail" class="danger-outline" disabled>结果不符 · 停止</button>
+            <button data-command="route2 status">读取试跑状态</button>
+            <button data-command="stopall" class="danger-outline">停止动作</button>
+          </div>
+        </section>
+      </article>
+      <p class="muted small" id="firmwareDefaults">C6.67 编译默认：M5 / M6 / M7 为 50 / 250 / 150 RPM，S1 / S2 为 180 / 180 °/s；M6 上升 DIR=0、下降 DIR=1，3200 脉冲 / 73 mm；工作顶点 158 mm；M5 / M6 / M7 加速度档位 10 / 100 / 50；视觉M7：150 RPM，加速度档位50。</p>
+      <div class="three-col" id="axisCards"></div><div class="two-col servo-grid"><article class="card"><span class="eyebrow">S1 / GRIPPER</span><h2>夹爪</h2><div class="preset-row"><button data-command="servo s1 open">张开 <small>500 µs</small></button><button data-command="servo s1 close">闭合 <small>800 µs</small></button></div><div id="s1Forms"></div></article><article class="card"><span class="eyebrow">S2 / TRAY</span><h2>托盘</h2><div class="preset-row"><button data-command="servo s2 1">槽位 1<small id="s2State1">1050 µs · 默认</small></button><button data-command="servo s2 2">槽位 2<small id="s2State2">1650 µs · 默认</small></button><button data-command="servo s2 3">槽位 3<small id="s2State3">2320 µs · 默认</small></button></div><div id="s2Forms"></div><div class="s2-preset-editor"><h3>三状态脉宽 / µs</h3><p class="muted small">编辑只改网页草稿；试测会发出运动指令，保存到设备只更新 RAM。</p><div class="s2-preset-grid" id="s2PresetInputs"></div><p id="s2PresetSource" class="muted small">设备预设尚未读取。</p><div class="toolbar"><button data-command="servo status">读取设备预设</button><button id="saveS2Presets" class="primary" disabled>写入三状态 · 需 C6.17</button><button id="useDefaultS2Presets" type="button">填入新默认值</button><button id="downloadS2Presets">下载已读预设宏</button></div><p class="muted small">500 ≤ 状态1 &lt; 状态2 &lt; 状态3 ≤ 2500 µs。旧固件可按草稿试测；三状态实际写入需更新配套固件。永久保存需替换 servo_config.h 同名宏并编译下载。</p></div></article></div><article class="card"><span class="eyebrow">SERVO REFERENCE</span><h2>舵机空载输出参考 · 仅 S1 / S2</h2><p class="muted">上电、复位及全车停止后，先卸下舵盘或断开连杆，确认空载。setup 会立即输出脉宽，首次定位不受调速限制。装回前查询 servo status，核对输出及 busy=0。</p><div class="toolbar"><button data-command="servo status">读取设备预设</button></div><p id="s2ReferenceSource" class="muted small">S2 等待设备预设。</p><div id="servoReferenceForms" class="two-col"></div></article>
+    <article class="card calibration-card"><span class="eyebrow">ARM SCALE & DIRECTION</span><h2>机械臂换算与安装方向</h2><div class="notice warm">这里设置的是“脉冲 ↔ mm/°”换算比例和方向映射，不会移动机械臂，不会建立机械臂零点，也不会回原点。arm on 只解锁；机械臂目前仍采用相对运动。</div><p class="muted">例如 arm cal set 6 80 2.2 表示 M6 的 80 脉冲对应 2.2 mm；不是移动到 2.2 mm。修改比例或方向会清空计划并锁定机械臂，检查后需重新 arm on。</p><div class="toolbar"><button data-command="arm cal show">读取设备换算与方向</button><button data-command="arm config export">导出机械臂配置</button></div><div id="armCalibrationTable" class="table-scroll"></div><div id="calibrationForms"></div><details><summary>高级：修正安装方向映射</summary><p class="muted">DIR 是电机驱动协议的方向位。选择“驱动方向位 0 在实物上对应哪一个动作”，网页换算为原有 arm cal dir 指令。不确定时先读取配置并低速短行程核对，不按数值猜方向。</p><div id="directionMappingForm"></div></details><p class="muted small">机械臂零点（C6.19）：三轴在机械零点静止时，从「指令与记录」发送 arm ref set，只记录编码器。核对 arm ref status 后解锁，单独发送 arm rail forward 65 准备路线初始位。全车停止、故障或修改换算与方向后需重新记录。</p></article></section>
+    <section id="page-route" class="page" hidden>
+      <div data-light-host="compact" aria-label="路线 1 中的相机补光"></div>
+      <section class="quick-prep" data-quick-prep aria-label="常用准备"></section>
+      <div class="route-switch" aria-label="选择路线"><b>路线 1 · 单件调试</b><button data-go="route2">路线 2 / 3 · 双批搬运 →</button><button data-scroll-map>互动地图</button></div>
+      <article class="card field-card route-workspace">
+        <div class="card-heading"><div><span class="eyebrow">FIELD / 2400 × 2400 mm</span><h2>路线 1 · 赛场进度</h2></div><button id="showRulesMap">规则原图</button></div>
+        <div class="route-actions" aria-label="路线操作">
+          <button id="startRoute" class="primary" disabled>启动路线</button>
+          <button id="nextRoute" disabled>摆料完成</button>
+          <button data-command="obs none">确认场地无障碍</button>
+          <button type="button" data-qr-skip aria-pressed="false" disabled>跳过扫码：等待读取</button>
+          <button data-command="route stop" class="danger-outline">停止路线</button>
+        </div>
+        <p id="routeControlHint" class="route-control-hint muted small">连接设备后可操作。</p>
+        <details class="route-drawer route-prep" id="routePrep">
+          <summary><span>出发检查</span> <small id="prepSummary">等待设备回包</small></summary>
+          <ul class="prep-grid" aria-label="设备回报">
+            <li><span>机械臂零点</span><strong id="prepZero">待确认</strong></li>
+            <li><span>路线位置判定</span><strong id="prepPose">待确认</strong></li>
+            <li><span>S1 夹爪参考</span><strong id="prepServo">待确认</strong></li>
+            <li><span>机械臂解锁</span><strong id="prepArmed">待确认</strong></li>
+          </ul>
+          <p id="prepTray" class="muted small">S2 托盘输出待确认。</p>
+          <p class="muted small"><b>人工核对</b>　底盘在启停区且车头朝下，M7 实际向前伸出，托盘槽位对正，场地清空。</p>
+          <div class="toolbar"><button data-command="arm ref set" data-prep-action>记录三轴零点</button><button id="checkStartPose" data-command="arm ref check" data-prep-action>校验起始位</button><span id="referenceReuse" class="muted small">以主控当前回报判断参考是否可沿用。</span><span class="muted small">启动时主控自动校验；手动校验仅用于诊断。</span><button id="readPrepStatus" data-command="status">读取整车状态</button><button data-go="arm">打开机械臂调试</button></div>
+          <p class="muted small">三轴在机械零点静止时才记录。记录后单独准备 M7 向前 65 mm，再校验起始位。</p>
+        </details>
+        <div class="field-layout">
+          <div class="route-map-area"><div id="routeMap" class="field-map"></div><div class="map-legend"><span class="legend-planned">规划中心轨迹</span><span class="legend-done">步骤已完成</span><span class="legend-car">车头箭头 / 车体 300 mm</span><span class="legend-target">当前段目标</span></div></div>
+          <aside class="map-info">
+            <section class="route-action-panel" aria-labelledby="routeActionTitle">
+              <span id="routeActionSource" class="tag">等待设备</span>
+              <h3 id="routeActionTitle">等待路线启动</h3>
+              <p id="mapProgress"></p>
+              <p id="routeActionReason" class="muted"></p>
+              <dl class="route-action-grid">
+                <div><dt>动作目标</dt><dd id="routeActionTarget">—</dd></div>
+                <div><dt>M6 编码器位置</dt><dd id="routeActionPosition">—</dd></div>
+                <div><dt>驱动到位标志</dt><dd id="routeActionArrival">—</dd></div>
+                <div><dt>下一步</dt><dd id="routeActionNext">—</dd></div>
+              </dl>
+            </section>
+            <details class="route-drawer route-map-detail"><summary>坐标与机械臂示意</summary>
+              <span id="poseSource" class="tag">暂无定位数据</span><h3 id="mapPosition">等待路线回包</h3><p id="mapQuality" class="muted"></p><div class="arm-animation"><h3>机械臂动作示意</h3><div id="armLiveDiagram"></div><p id="armProgress" class="muted small"></p></div><div id="stationDetails"></div>
+            </details>
+          </aside>
+        </div>
+        <details id="routePreview" class="route-drawer"><summary>离线推演</summary><div class="map-toolbar"><label>位置显示<select id="mapMode"><option value="live">设备实时进度 / 位姿</option><option value="preview">离线连续推演 · 不发指令</option></select></label><button id="mapPlay">播放离线推演</button><button id="mapReset">回到起点</button><label>预演播放倍速<select id="playbackRate"><option value="1">1× 实时长</option><option value="5" selected>5×</option><option value="10">10×</option></select></label></div><div class="map-slider"><label for="mapStep">离线推演进度</label><input id="mapStep" type="range" min="0" max="21" value="0" step="0.01"><output id="mapStepLabel">0 / 21</output></div></details>
+        <details class="route-drawer"><summary>路线步骤</summary><ol class="timeline"><li><b>启停区 1 → 扫码</b><span>起点 (2250,150)，车头向下；等待完整任务码。</span></li><li><b>原料区 · 人工摆料</b><span>到站后摆好单件物料，撤离后发送一次 route next。</span></li><li><b>粗加工 · 自动取放</b><span>从托盘取料 → 放下 → 同处夹回 → 装盘。</span></li><li><b>暂存区 · 自动放料</b><span>从托盘取料，放到暂存固定点，收臂。</span></li><li><b>返回启停区 1</b><span>终点车头向上；再运行前恢复车头向下。</span></li></ol><div id="routeSteps" class="table-scroll"></div></details>
+      </article>
+      <details class="card route-drawer route-fold"><summary>速度设置与车速</summary><div class="pre-run-settings"><div><h3>启动前速度设置</h3><p class="muted small">逐项发送并核对回包；0 表示继承模块速度。运行中不能调参。预演倍速不改变实车 RPM。</p></div><div id="preRunSpeedForms" class="three-col"></div><div class="toolbar"><button data-command="route show 1">读取路线设置</button><button data-command="chassis status">读取底盘速度</button><button data-command="arm speed show">读取机械臂速度</button></div><p id="speedSettingsSource" class="muted small"></p></div>
+<div class="speed-monitor"><article><span>指令推算平移 / mm/s</span><strong id="targetLinearSpeed">—</strong><small>按轮径和本段 RPM 换算</small></article><article><span>编码器推算车速 / mm/s</span><strong id="measuredLinearSpeed">未接入</strong><small id="measuredSpeedSource">等待配套固件反馈</small></article><article><span>转向角速度 / °/s</span><strong id="turnSpeed">—</strong><small>反馈优先，否则标注推算</small></article></div><p id="wheelSpeeds" class="muted small">M1–M4 实测编码器 RPM：等待反馈。</p></details>
+      <div id="routeEditorHome1">
+        <section id="routeEditor" class="card map-editor" data-edit-route="1" aria-labelledby="routeEditorTitle">
+          <div class="card-heading"><h2 id="routeEditorTitle">互动路线地图</h2><small id="mapActiveRoute" class="muted"></small></div>
+          <div class="toolbar">
+            <label>路线 <select id="mapRoute"><option value="1">路线 1</option><option value="2">路线 2 · 启停区 1</option><option value="3">路线 3 · 启停区 2</option></select></label>
+            <label>批次 <select id="mapBatch"><option value="1">第一批</option><option value="2">第二批与回库</option></select></label>
+          </div>
+          <div class="map-editor-grid">
+            <figure>
+              <svg id="editableRouteMap" viewBox="-80 -80 2560 2560" role="img" aria-label="路线名义坐标。请选择工位或路段。"></svg>
+              <figcaption id="mapGeometrySource"></figcaption>
+              <p id="mapWarning" class="muted small"></p>
+            </figure>
+            <div class="map-editor-detail">
+              <div id="mapLegButtons" class="toolbar" aria-label="路线分段"></div>
+              <h3 id="mapSelectedTitle">选择路段或工位</h3>
+              <p id="mapWorkAssignments" class="muted small"></p>
+              <div id="mapSelectedFields" class="map-fields"></div>
+              <ol id="mapLegSteps" class="map-leg-steps"></ol>
+            </div>
+          </div>
+          <div id="mapNavTools" hidden>
+            <div class="toolbar">
+              <button id="mapNavRead">读取设备地图</button><button id="mapApply" class="primary" disabled>应用到设备 RAM</button>
+              <button id="mapDraftReset">撤销未应用草稿</button>
+            </div>
+            <p id="mapChanges" class="muted small" role="status"></p><p id="mapChangeList" class="muted small"></p>
+            <p class="muted small">修改写入主控 RAM，重启恢复默认值。临时修改后用航向观测模式试跑，校正模式要求使用已验证的编译默认配置。</p>
+            <details class="route-drawer"><summary>地图方案</summary><div class="toolbar">
+              <button id="mapNavImport">导入地图草稿</button><button id="mapNavExport">下载地图草稿</button>
+              <button id="mapNavMacros">下载地图默认宏</button><button id="mapNavReset">恢复设备地图默认值</button>
+              <input id="mapNavFile" type="file" accept="application/json,.json" hidden>
+            </div></details>
+          </div>
+          <details class="route-drawer"><summary>全部参数与设置方案</summary>
+            <div class="toolbar"><button data-command="route show 1">读取速度与动作参数</button>
+              <button data-command="route export">导出设备宏到日志</button><button id="exportProfile">下载参数草稿 JSON</button>
+              <button id="importProfile">导入参数草稿 JSON</button><button id="exportMacros">下载草稿宏</button>
+              <button data-command="route reset">恢复速度与动作参数默认值</button>
+            </div>
+            <input id="profileFile" type="file" accept="application/json,.json" hidden>
+            <div id="routeParameters" class="parameter-grid"></div>
+          </details>
+        </section>
+      </div>
+      <details id="routeVehicleDetails" class="card route-drawer route-fold"><summary>整车状态与轮速</summary></details>
+    </section>
+    <section id="page-route2" class="page" hidden>
+      <div data-light-host="compact" aria-label="路线运行中的相机补光"></div>
+      <div class="route-switch" aria-label="选择路线"><button data-go="route">← 路线 1 · 单件调试</button><b>路线 2 / 3 · 双批搬运</b></div>
+      <section class="quick-prep" data-quick-prep aria-label="常用准备"></section>
+      <article class="card route2-run">
+        <div class="card-heading"><h2>双批任务</h2><span id="route2Phase" class="tag">等待固件状态</span></div>
+        <div class="route-actions">
+          <button id="route2Start" class="primary" data-command="route start 2" disabled>路线 2 · 启停区 1</button>
+          <button id="route3Start" data-command="route start 3" disabled>路线 3 · 启停区 2</button>
+          <button type="button" data-qr-skip aria-pressed="false" disabled>跳过扫码：等待读取</button>
+          <button data-scroll-map>互动地图</button>
+          <button data-refresh-status>刷新设备状态</button>
+          <button data-command="route stop" class="danger-outline">停止路线</button>
+        </div>
+        <p id="route2Hint" class="muted small">连接调试串口后查看启动条件。</p>
+        <p id="route3Mode" class="muted small">路线 2 从启停区 1 出发并返回，路线 3 使用启停区 2。</p>
+        <p class="muted small">A8：路线2仅保留原料抓取前后人工ACK，其他工位及回库自动继续；路线3和独立试跑的确认方式保持。</p>
+        <section id="preparation-route2" class="preparation-panel"></section>
+        <p class="muted small" id="route2RefreshStatus"></p>
+        <div class="route2-grid">
+          <div>
+            <dl class="route-action-grid">
+              <div><dt>当前阶段</dt><dd id="route2Operation">—</dd></div>
+              <div><dt>任务码</dt><dd id="route2Code">—</dd></div>
+              <div><dt>已确认抓取 / 放置</dt><dd id="route2Counts">—</dd></div>
+              <div><dt>工位视觉</dt><dd id="route2VisionMode">—</dd></div><div><dt>原料视觉</dt><dd id="route2RawMode">等待读回</dd></div>
+              <div><dt>原料→粗加工名义行程</dt><dd id="route2Navigation">等待读取设备行程</dd></div><div><dt>粗加工离站</dt><dd id="route2Exit">等待读回</dd></div>
+            </dl>
+            <section class="route-action-panel route2-prompt" aria-labelledby="route2PromptTitle">
+              <h3 id="route2PromptTitle">等待工位确认</h3>
+              <p id="route2PromptDetail">收到固件请求后显示确认号、工位和物料。</p>
+              <p class="muted small" id="route2AckHint"></p>
+              <div class="toolbar"><button id="route2Ack" class="primary" disabled>现场核对通过</button><button id="route2Fail" class="danger-outline" disabled>结果不符 · 停止</button></div>
+            </section>
+          </div>
+        </div>
+      </article>
+      <div id="routeEditorHome23"></div>
+      <article class="card route-fold" id="route2Decision" aria-labelledby="decisionHeading">
+        <div class="card-heading"><h2 id="decisionHeading">任务决策</h2><button id="decisionExample">查看示例</button></div>
+        <p class="muted small" id="decisionSource">等待固件回报。</p>
+        <div class="decision-flow" id="decisionFlow" aria-label="两批任务流程"></div>
+        <div class="route-action-panel decision-now">
+          <h3 id="decisionNow">等待路线 2</h3>
+          <p id="decisionWhy"></p>
+          <p id="decisionNext"></p>
+          <p id="routeCorrection" class="muted small">等待本轮修正回报</p>
+        </div>
+        <details class="route-drawer"><summary>任务码分配 · 颜色、托盘槽与目标圆环</summary>
+          <div class="table-scroll"><table><thead><tr><th>批次 / 件</th><th>颜色</th><th>托盘槽</th><th>粗加工</th><th>暂存</th></tr></thead><tbody id="decisionPlan"></tbody></table></div>
+        </details>
+        <details class="route-drawer" open><summary>最近决策记录</summary><ol id="decisionTrace" class="decision-trace"></ol></details>
+      </article>
+      <details class="card route-drawer route-fold" open>
+        <summary>场景与视觉配置</summary>
+        <p id="route2Preparation">等待读取场景、第二层下降量和微调额度。</p>
+        <div class="toolbar route2-config">
+          <button data-command="obs none">确认无障碍</button>
+          <button data-command="mission home 1">旧固件设为启停区 1</button>
+          <button data-command="obs status">读取场景详情</button>
+        </div>
+        <div class="toolbar"><button id="route2PickParallel" type="button" aria-pressed="false" disabled>取放并行：等待读取</button></div>
+        <div id="route2Forms" class="two-col"></div>
+        <p class="muted small">第二层升降行程由主控按暂存平放行程减去 60 mm 计算。路线在原料站首次切换托盘槽前核对 M5/M6。工位视觉的 M7 法向补偿仍以 65 mm 为基准。</p>
+        <button data-go="vision">查看视觉定位回报 →</button>
+      </details>
+    </section>
+    <section id="page-vision" class="page" hidden>
+      <section class="quick-prep" data-quick-prep aria-label="常用准备"></section>
+      <article class="card" data-light-host="full" aria-label="相机补光"></article>
+  <article class="card"><div class="card-heading"><h2>工位视觉定位</h2><button data-go="route2">返回路线 2</button></div>
+    <div class="stats">
+      <article class="stat"><span>STM32 最近接收的目标</span><strong id="ringNumber">—</strong><small id="ringAge">等待路线 2 视觉回报</small></article>
+      <article class="stat"><span>前向偏差</span><strong id="ringForward">—</strong><small>车体向前为正</small></article>
+      <article class="stat"><span>左向偏差</span><strong id="ringLeft">—</strong><small>车体向左为正</small></article>
+    </div>
+    <p>平放定位地面圆环，粗加工取回和第二批码垛定位物料顶面。编号环、TOP 和 RAW 的对位容差均为前后 ±5 mm、左右 ±5 mm（含端点）。放料沿用空爪定位补偿，取料后不再持料复拍。</p>
+  </article>
+      <article class="card" aria-labelledby="singleTitle">
+        <h2 id="singleTitle">视觉单件测试</h2>
+        <p>人工摆好车辆与目标，选择槽位后独立运行。观察姿态为 M5 朝目标、M6 工作顶点，M7 使用本次实际起点。物料识别使用顶面中心，环内首层识别黑环及数字，第二层识别下层物料顶面。</p>
+        <button data-refresh-status>刷新设备状态</button>
+
+
+        <p id="singleCorrection" class="muted small">等待本轮修正回报</p>
+
+
+        <details class="route-drawer"><summary>设备参数、版本与运动详情</summary><p id="singleFirmware" class="muted small">等待读取配套固件和主控状态。</p><p id="singleDepths" class="muted small">等待主控回报下降量。</p><p class="muted small">左右横移与M7前后精调可并行；两侧到位后统一停稳、复拍。底盘修正≤10 mm用20 RPM，较大修正用30 RPM；M7为150 RPM、加速度50。同组前后移动结束后再横移，整组完成后立即请求新帧。前后与左右均不限累计，单段前后移动不超过80 mm，保留M7指令行程、驱动完成与停止检查；正式路线视觉修正的工位边界限制已取消。路线中编码器里程及参考位置不参与拦停，编码器数值仅供显示。</p><p class="muted small">C6.67：停稳测量后锁定完整计划，底盘前后完成后再横移；横移与M7、M6抬升10 mm后或驱动报告抬升完成后，允许启动M7归位。正式路线原料区保留底盘修正至本批第三件，M7回托盘归位、下次观察重施。本阶段 M6 默认 250 RPM，M1～M7 软件速度上限均为 500 RPM。视觉帧龄由树莓派检查。C6.67-A5视觉请求与二维码等待不限时，不计入单件和路线执行时限；等待中可停止。电机运动、通信与人工确认时限保留。</p></details>
+        <section id="preparation-single" class="preparation-panel"></section>
+        <p id="singleRefreshStatus" class="muted small"></p>
+        <section id="single-ground" class="route-action-panel">
+            <h3>抓取物料 → 托盘</h3>
+            <p id="singlePickupHelp">视野内放一件静止地面物料，所选槽留空。使用 TOP 定位。</p>
+            <small id="singleSummary-ground">等待设备回包</small>
+            <label>空托盘槽 <select id="singleSlot-ground"><option>1</option><option>2</option><option>3</option></select></label>
+            <label>抓取来源 <select id="singlePickupSource"><option value="ground">地面</option><option value="raw">原料转盘</option></select></label>
+
+            <div id="singleRawOptions" hidden><label>目标物料颜色 <select id="singleRawColor"><option value="1">红</option><option value="2">黄</option><option value="3">蓝</option><option value="4">绿</option><option value="5">黑</option><option value="6">浅蓝</option></select></label></div>
+            <div class="two-col">
+            </div>
+            <div class="checklist" role="group" aria-label="抓取现场检查">
+            </div>
+            <button id="singleStart-ground" class="primary" disabled>准备并开始</button>
+            <p id="singleHint-ground" class="muted small"></p>
+          </section>
+          <div class="two-col"><section id="single-ring" class="route-action-panel">
+            <h3>托盘 → 环内首层</h3>
+            <p>所选槽放一件物料，目标为空环。先空爪对准并复拍，再取料，沿用定位补偿放置。</p>
+            <small id="singleSummary-ring">等待设备回包</small>
+            <label>物料所在槽 <select id="singleSlot-ring"><option>1</option><option>2</option><option>3</option></select></label>
+            <label>目标环 <select id="singleRing-ring"><option>1</option><option selected>2</option><option>3</option></select></label>
+            <button id="singleStart-ring" class="primary" disabled>准备并开始</button>
+            <p id="singleHint-ring" class="muted small"></p>
+          </section>
+          <section id="single-stack" class="route-action-panel">
+            <h3>托盘 → 物料第二层</h3>
+            <p>所选槽放一件同色物料，并选择下层颜色。相机筛选该颜色的唯一顶面，对准后码垛；请将目标摆入视野。</p>
+            <small id="singleSummary-stack">等待设备回包</small>
+            <label>物料所在槽 <select id="singleSlot-stack"><option>1</option><option>2</option><option>3</option></select></label>
+            <label>下层物料颜色 <select id="singleColor-stack"><option value="1">红色</option><option value="2">黄色</option><option value="3" selected>蓝色</option><option value="4">绿色</option><option value="5">黑色</option><option value="6">浅蓝色</option></select></label>
+            <button id="singleStart-stack" class="primary" disabled>准备并开始</button>
+            <p id="singleHint-stack" class="muted small"></p>
+          </section>
+        </div>
+        <section class="route-action-panel" aria-live="polite">
+          <h3 id="singleState">等待选择测试</h3>
+          <p id="singleDetail"></p><p id="singleOffsets"></p><p id="singleBudgetUsed"></p>
+          <div class="toolbar"><button data-command="stopall" class="danger-outline">停止当前测试</button></div>
+        </section>
+      </article>
+  <details class="route-drawer"><summary>网页识别样例与地图位姿接口</summary>
+  <div class="stats"><article class="stat"><span>视觉数据</span><strong id="visionConnection">未接入</strong><small id="visionAge">等待视觉结果帧</small></article><article class="stat"><span>任务码</span><strong id="visionCode">—</strong><small>读取结果与主控任务码分别显示</small></article><article class="stat"><span>识别目标</span><strong id="visionCount">—</strong><small>颜色 / 形状 / 置信度</small></article><article class="stat"><span>地图位姿</span><strong id="visionPoseStatus">未接入</strong><small id="visionPoseSource">坐标需完成标定后上报</small></article></div>
+  <div class="two-col"><article class="card"><div class="card-heading"><div><span class="eyebrow">CAMERA WORKSPACE</span><h2>图像与目标框</h2></div><span class="tag">视频流待接入</span></div><div id="visionCanvas" class="vision-canvas" role="img" aria-label="视觉图像预留区域"></div><p class="muted">当前只有图像占位区；接收识别结果后可显示归一化目标框。没有视频帧时不会生成假相机画面。</p><div class="toolbar"><button id="visionSample">查看演示识别结果</button><button id="visionLive">返回设备数据</button></div><p class="muted small">演示数据仅在当前网页预览，不写入串口、不改变主控状态。</p></article><article class="card"><span class="eyebrow">PERCEPTION RESULTS</span><h2>识别与抓取对准</h2><div id="visionDetections" class="table-scroll"></div><div class="offset-card"><span>抓取偏差 Δx / Δy</span><b id="visionOffset">未接入</b><small>夹爪工具坐标系，+x 向右 / +y 向前；需要视觉和手眼标定</small></div><div class="quick-stack"><button data-command="qr status">查询主控已接收任务码 <span>↗</span></button></div><p id="visionCodeDetail" class="muted"></p></article></div>
+  <p class="muted">此处展示预留的 @vision 和 @pose 接口。比赛圆环观测使用树莓派与主控间的 VQ/VR，网页上方显示主控已接收的偏差。</p></details>
+</section>
+<section id="page-console" class="page" hidden><div class="two-col"><article class="card"><span class="eyebrow">COMMAND COMPOSER</span><h2>高级文本指令</h2><p class="muted">保留固件文本终端能力。只发送单行，发出后在下方核对原始回包。</p><form id="rawForm"><label>指令<input id="rawCommand" placeholder="例如 arm read 6 pos" maxlength="150" autocomplete="off" required></label><button class="primary" type="submit">预览并发送</button></form><div class="chips" id="commandChips"></div><details><summary>指令历史</summary><div id="historyList"></div></details><div class="notice subtle">“请求已处理”只表示串口发送或服务处理成功。网页不会把任意 DONE 识别为某条指令的确认，也不会自动重试运动指令。</div></article><article class="card"><h2>扩展诊断工具</h2><div id="advancedForms"></div><div class="toolbar"><button data-command="qr status">扫码状态</button><button data-command="qr clear">清除任务码</button><button data-command="qr resend">重发任务码</button><button data-command="mission status">任务服务状态</button><button data-command="help">固件帮助</button><button data-command="clearfault">清除故障</button></div><p class="muted small">start 完整比赛任务还依赖未就绪的服务；调试路线请使用 route start 1。清故障不会续跑，需重新检查位置、建立舵机参考并解锁机械臂。</p></article></div></section>
+    <details id="diagnosticsDrawer" class="route-drawer diagnostics-drawer" open><summary>诊断日志</summary>
+    <section class="terminal" aria-label="通信日志"><div class="terminal-bar"><div><span class="live-dot"></span><b>通信记录</b><span id="logCount">0 条</span></div><div><label class="inline">筛选 <select id="logFilter"><option value="all">全部</option><option value="rx">设备回包</option><option value="tx">发送指令</option><option value="error">错误</option></select></label><label class="inline"><input id="autoScroll" type="checkbox" checked> 自动滚动</label><button id="downloadLog">导出日志</button><button id="clearLog">清空视图</button></div></div><div id="logs" class="logs" tabindex="0"><div class="log-placeholder">等待连接设备。发送指令和诊断回包会显示在这里。</div></div><div class="terminal-foot"><span id="transportText">未连接本地服务</span><span>TX 发送 ≠ 动作完成 · 实际状态以回包与现场观察为准</span></div></section></details>
+  </main>
+  <footer class="stopbar"><div><b>全车停止</b><span id="stopAck">等待两组电机停止应答后，仍需现场确认停稳。</span></div><button id="stopButton">■ 停止全部 <kbd>!</kbd></button></footer>
+</div>
+<dialog id="loginDialog"><form id="loginForm"><span class="eyebrow">LOCAL WORKSPACE</span><h2>打开调试工作台</h2><p>输入本地服务启动窗口显示的访问码。手机与电脑使用相同的码。</p><label>访问码<input id="accessCode" autocomplete="off" required autofocus></label><p id="loginError" class="error-text"></p><button class="primary" type="submit">进入工作台</button></form></dialog>
+<dialog id="connectionDialog"><div class="card-heading"><h2>连接设备</h2><button data-close="connectionDialog" aria-label="关闭">×</button></div><p>实车连接固定使用 115200、8N1、回车结束。请先关闭占用串口的其他工具。</p><label>连接模式<select id="connectionMode"><option value="serial">实车串口</option><option value="demo">演示模式 · 不连接硬件</option></select></label><div id="serialOptions"><label>电脑串口<select id="portSelect"></select></label><button id="refreshPorts">刷新串口</button><p id="portHint" class="muted"></p></div><div class="notice warm">连接不会自动发出运动指令。取得控制权后才能发送；其他已登录设备仍可查看日志和发送全车停止。</div><button id="doConnect" class="primary">连接</button></dialog>
+<dialog id="actionDialog" class="action-dialog"><form id="actionForm">
+  <div class="card-heading"><h2 id="actionTitle">准备本次任务</h2><button type="button" id="actionCancel">取消准备</button></div>
+  <p id="actionSummary"></p><p id="actionStatus" role="status"></p>
+  <div data-light-host="compact" aria-label="启动准备中的相机补光"></div>
+  <label class="condition"><input id="actionCheck" type="checkbox" autocomplete="off"><span id="actionCondition"></span></label>
+  <details><summary>查看设备命令与详细参数</summary><pre id="actionCommand"></pre><p class="muted small">尾部0 0为兼容占位。前后与横移不限累计，按主控检查单段前后、M7行程及到位、停止条件。</p></details>
+  <div class="toolbar"><button type="button" id="actionStop" class="danger-outline">停止全部</button><button type="submit" id="actionSubmit" class="primary" disabled>确认并开始</button></div>
+</form></dialog>
+<dialog id="quickServoDialog"><form id="quickServoForm">
+  <h2 id="quickServoTitle">建立舵机空载参考</h2>
+  <label>输出预设 <select id="quickServoChoice"></select></label>
+  <label class="condition"><input id="quickServoUnloaded" type="checkbox"> 已卸下舵盘或断开连杆，确认空载。建立参考会立即输出脉宽。</label>
+  <p id="quickServoStatus" role="status" class="muted small"></p>
+  <div class="toolbar">
+    <button type="button" data-close="quickServoDialog">取消</button>
+    <button type="button" id="quickServoStop" class="danger-outline">停止全部</button>
+    <button type="submit" id="quickServoSubmit" class="primary" disabled>建立参考</button>
+  </div>
+</form></dialog>
+<dialog id="commandDialog"><form id="confirmForm"><span class="eyebrow">REVIEW COMMAND</span><h2>核对本次操作</h2><pre id="commandPreview"></pre><p id="commandWarning"></p><label id="confirmCondition" class="condition"><input id="conditionCheck" type="checkbox"> <span id="conditionText"></span></label><div class="toolbar"><button type="button" data-close="commandDialog">取消</button><button type="button" data-command="stopall" class="danger-outline">停止全部</button><button id="confirmSend" class="primary" type="submit">发送指令</button></div></form></dialog>
+<dialog id="rulesMapDialog" class="rules-map-dialog"><div class="card-heading"><h2>规则说明 · 第 3 页图 1</h2><button data-close="rulesMapDialog" aria-label="关闭规则原图">×</button></div><img src="/rules-map.png" alt="规则说明第3页，含完整初赛赛场示意图及尺寸"><p class="muted">原料转盘、二维码板位置以现场为准。网页重绘图的路线来自当前 C6.16 固件，不代表规则规定路线。</p></dialog>
+<div id="toast" class="toast" role="status" hidden></div>
+<script type="module" src="/app.mjs"></script>
+</body></html>

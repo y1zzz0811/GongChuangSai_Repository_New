@@ -1,9 +1,11 @@
 # 电控测试程序
 
-本目录保存现阶段实际使用的单项测试工程。三个工程分别编译、下载，功能尚未合并成比赛整车固件。
+本目录包含比赛整车主控、桌面调试网页和单项测试工程。各嵌入式工程独立编译和烧录。
 
 | 工程 | 芯片 | 用途 |
 |---|---|---|
+| [CarDebugger](CarDebugger/) | Windows / Python | 调试网页，支持演示模式和实车串口。[下载 ZIP（C6.67-A23）](https://raw.githubusercontent.com/y1zzz0811/GongChuangSai_Repository_New/main/downloads/CarDebugger-C6.67-A23.zip) |
+| [F407_Competition](F407_Competition/) | STM32F407VET6 | 比赛整车主控，配套版本 C6.67-A23 |
 | [F407_MotorBench](F407_MotorBench) | STM32F407VET6 | 当前 A3 电机与麦轮底盘调试：原始协议、单机/多机、位置控制状态机及带转向的正方形路线 |
 | [F407_BoardBringup](F407_BoardBringup) | STM32F407VET6 | 主控板 LED、串口、PC1 输入和串口屏调试 |
 | [PWM_Servo](PWM_Servo) | STM32F103C8/CB | 早期 TIM2 PWM 舵机测试；上电循环运动，不能直接作为 F407 固件下载 |

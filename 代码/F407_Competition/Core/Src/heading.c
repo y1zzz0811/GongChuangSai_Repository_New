@@ -177,8 +177,12 @@ static void Finish(const char *reason) {
   if (kind!=ROUTE_POINT) Heading_EndRun();
 }
 
-static uint8_t SpaceReady(void) {
-  return RouteScene_IsClear() && !ArmBench_IsBusy() && !Servo_IsBusy();
+static uint8_t TrimPoseReady(void) {
+  return !ArmBench_IsBusy() && !Servo_IsBusy();
+}
+
+static uint8_t TrimReady(void) {
+  return TrimPoseReady() && (kind!=ROUTE_POINT || RouteScene_IsClear());
 }
 
 static uint8_t StartTrim(int32_t amount) {
@@ -198,7 +202,7 @@ static uint8_t StartTrim(int32_t amount) {
 
 static void Correct(void) {
   uint32_t now=HAL_GetTick();
-  if (!SpaceReady()) { Finish("scene_or_pose"); return; }
+  if (!TrimReady()) { Finish("scene_or_pose"); return; }
   if (now-started_at>=HEADING_BUDGET_MS) { Finish("budget"); return; }
   int32_t limit=HEADING_TOTAL_TRIM_MDEG-total_trim;
   if (limit>HEADING_TRIM_LIMIT_MDEG) limit=HEADING_TRIM_LIMIT_MDEG;
@@ -236,7 +240,7 @@ void Heading_RoughApproach(uint8_t batch_number) {
 uint8_t Heading_TriggerAllowed(void) {
   uint32_t now=HAL_GetTick();
   return trimming && active && !AppConsole_StopPending() && trim_sample_errors==Imu_SampleErrors() &&
-         ReferenceReady() && SpaceReady() &&
+         ReferenceReady() && TrimReady() &&
          now-started_at<HEADING_BUDGET_MS && now-trim_at<HEADING_TRIM_BUDGET_MS;
 }
 
@@ -396,9 +400,9 @@ uint8_t Heading_Command(const char *command,uint8_t idle) {
     int32_t target;
     if (!ParseTarget(command+(measure?16U:13U),&target) ||
         (measure && (Abs(target)<100 || Abs(target)>HEADING_TRIM_LIMIT_MDEG)) ||
-        mode!=CORRECT || !SpaceReady() || !ArmBench_IsArmed() || !ArmBench_RouteReady() || !Servo_ClawReady() ||
+        mode!=CORRECT || !TrimPoseReady() || !ArmBench_IsArmed() || !ArmBench_RouteReady() || !Servo_ClawReady() ||
         (measure?ZeroBlock()!=NULL:(!prepared || !ReferenceReady() || !StablePair(rate_bias)))) {
-      App_Print("HEADING TEST BLOCKED: check area, correct mode, stationary IMU and angle range.\r\n");
+      App_Print("HEADING TEST BLOCKED: check correct mode, stationary IMU, arm readiness and angle range.\r\n");
     } else {
       if (measure) SetReference();
       Heading_StartRun(0U);

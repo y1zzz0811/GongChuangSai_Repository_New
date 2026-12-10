@@ -6,6 +6,12 @@
 
 智能物流搬运机器人，基于 STM32F407 主控，集成双轴机械臂、物料转台、麦克纳姆轮底盘与视觉系统，实现物料的自主识别、抓取与搬运。
 
+## 小车调试网页
+
+[CarDebugger 独立模块与图文 README](代码/CarDebugger/) · [下载 Windows 调试网页 ZIP（C6.67-A23）](https://raw.githubusercontent.com/y1zzz0811/GongChuangSai_Repository_New/main/downloads/CarDebugger-C6.67-A23.zip)
+
+完整解压后打开 `CarDebugger/README.md`。安装 Python 后运行 `start.cmd`，既可体验演示模式，也可按 README 配置实车串口。压缩包附带配套 A23 主控固件。
+
 ## 目录结构
 
 | 目录 | 说明 |

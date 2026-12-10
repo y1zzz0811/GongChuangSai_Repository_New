@@ -3,6 +3,7 @@
 #include "heading_config.h"
 #include "imu.h"
 #include "imu_hal_stub.h"
+#include "route_scene.h"
 
 static void SimulateTurn(void);
 static void SimulateYaw(void);
@@ -81,6 +82,8 @@ static void WaitForHeading(void) {
 
 static void FullGainAndCalibration(void) {
   Fixture("heading mode correct",179000);
+  cmd("obs set 1 1 1200 1200 150");
+  assert(!RouteScene_IsClear());
   Capture();
   cmd("heading test 1.800");
   WaitForHeading();
@@ -88,12 +91,14 @@ static void FullGainAndCalibration(void) {
   assert(strstr(output,"\"event\":\"passed\"") && imu_test_yaw_mdeg< -179000);
 
   Fixture("heading mode correct",0);
+  RouteScene_Init();
+  assert(!RouteScene_IsClear());
   trim_response=60;
   cmd("heading measure -2.000");
   WaitForHeading();
   assert(trim_triggers==1U && trim_pulses==90U && !MotorBench_HasFault());
   assert(strstr(output,"\"event\":\"measured\"") && strstr(output,"\"moved\":-119"));
-  puts("PASS full-gain wrap and raw single-shot response with pulses and actual angle");
+  puts("PASS standalone target and single-shot tests with blocked and unknown route scenes");
 }
 
 static void FourCorrections(void) {

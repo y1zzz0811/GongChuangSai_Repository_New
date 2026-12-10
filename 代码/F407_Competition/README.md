@@ -1,4 +1,6 @@
-# F407 Competition C6.67-A22
+# F407 Competition C6.67-A23
+
+2026-12-10 · 主控 C6.67-A23。独立小角度航向测试可直接启动，继续检查校正模式、IMU、机构状态和角度范围。正式路线及进站补角仍读取路线场景。[A23 固件及校验值](../CarDebugger/firmware-updates/C6_67_A23/) · [调试网页](../CarDebugger/)。
 
 2026-12-09 · 主控 C6.67-A22。启动标识为 BUILD C6.67-A22，包含独立 IMU 和粗加工接近段航向微调。Keil 工程位于 [MDK-ARM](MDK-ARM/F407_Competition.uvprojx)，已有构建产物及校验值位于 [Firmware](Firmware/)。
 

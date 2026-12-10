@@ -38,7 +38,7 @@ void Competition_Init(UART_HandleTypeDef *pc,UART_HandleTypeDef *chassis,UART_Ha
   RouteScene_Init(); Route2_Init(); Light_Init();
   Imu_Init(NULL,0U); Heading_Init();
   App_Print("F407 Competition C6.67. No auto motion.\r\n");
-  App_Print("BUILD C6.67-A22: independent IMU and rough approach heading trim.\r\n> ");
+  App_Print("BUILD C6.67-A23: standalone heading tests independent of route scene.\r\n> ");
 }
 void Competition_Stop(const char *reason,uint8_t fault) {
   uint8_t f[]={0U,0xFEU,0x98U,0U,0x6BU};

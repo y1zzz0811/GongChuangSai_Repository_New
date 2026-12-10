@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="-55 -55 2510 2510" role="img" aria-labelledby="title desc">
+  <title id="title">路线 2 场地图 · C6.67-A5</title>
+  <desc id="desc">车体中心 C=(1200,250)、D=(1200,2210)、E=(320,1200)毫米。D在(1200,2145)转向后后退65，离站前进140回到y2070车道，E在(385,1200)转向后后退65。环号沿x/y正向均为3、2、1。</desc>
+  <defs><marker id="approach" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#d57425"/></marker></defs>
+  <rect x="-55" y="-55" width="2510" height="2510" fill="#f6f8f5"/>
+  <rect x="0" y="0" width="2400" height="2400" fill="#edf2e8" stroke="#73877a" stroke-width="8"/>
+  <g fill="#f2db8a" stroke="#b59644" stroke-width="6">
+    <rect x="550" y="550" width="450" height="450"/><rect x="1400" y="550" width="450" height="450"/>
+    <rect x="550" y="1400" width="450" height="450"/><rect x="1400" y="1400" width="450" height="450"/>
+  </g>
+  <g fill="#fff" stroke="#a5b5a9" stroke-width="6">
+    <rect x="0" y="910" width="150" height="580"/><rect x="910" y="2250" width="580" height="150"/>
+    <rect x="1050" y="0" width="300" height="80"/><rect x="2100" y="0" width="300" height="300"/>
+  </g>
+  <g fill="none" stroke="#283f36" stroke-width="6">
+    <circle cx="75" cy="1050" r="38"/><circle cx="75" cy="1200" r="38"/><circle cx="75" cy="1350" r="38"/>
+    <circle cx="1050" cy="2325" r="38"/><circle cx="1200" cy="2325" r="38"/><circle cx="1350" cy="2325" r="38"/>
+  </g>
+  <g fill="none" stroke-linejoin="round" stroke-linecap="round">
+    <path d="M2250 150H2125V1200V315H1200V250V2145V2210V2070H350V1200H385H320" stroke="#176150" stroke-width="15"/>
+    <path d="M320 1200H385H350V315H1200V250 M350 315H2125V150H2250" stroke="#3571a4" stroke-width="10" stroke-dasharray="22 17"/>
+    <path d="M1050 2210H1350 M320 1050V1350" stroke="#83569c" stroke-width="8" stroke-dasharray="13 13"/>
+    <path d="M1200 2145L1280 1940H1600 M385 1200L480 1130H850" stroke="#425b4e" stroke-width="5"/>
+    <path d="M1200 315V250 M1200 2145V2210 M385 1200H320" stroke="#d57425" stroke-width="10" marker-end="url(#approach)"/>
+  </g>
+  <g fill="#176150" fill-opacity=".09" stroke="#176150" stroke-width="4" stroke-dasharray="12 10">
+    <rect x="1050" y="100" width="300" height="300"/><rect x="1050" y="2060" width="300" height="300"/><rect x="170" y="1050" width="300" height="300"/>
+  </g>
+  <g fill="#83569c" stroke="#fff" stroke-width="4">
+    <circle cx="1050" cy="2210" r="13"/><circle cx="1350" cy="2210" r="13"/>
+    <circle cx="320" cy="1050" r="13"/><circle cx="320" cy="1350" r="13"/>
+  </g>
+  <g fill="#176150" stroke="#fff" stroke-width="4">
+    <circle cx="2250" cy="150" r="16"/><circle cx="2125" cy="1200" r="16"/><circle cx="1200" cy="250" r="16"/>
+    <circle cx="1200" cy="2210" r="16"/><circle cx="320" cy="1200" r="16"/>
+  </g>
+  <path d="M1200 2132L1213 2145L1200 2158L1187 2145Z M385 1187L398 1200L385 1213L372 1200Z" fill="#fff" stroke="#425b4e" stroke-width="5"/>
+  <g fill="#283f36" font-family="Microsoft YaHei, sans-serif" font-size="45">
+    <text x="2215" y="222">A</text><text x="1950" y="1272">B 扫码</text>
+    <text x="1380" y="215">C (1200,250) ↓</text><text x="1380" y="275" fill="#d57425">入口 y315 → 后退65</text>
+    <text x="550" y="2160">D (1200,2210) ↑</text><text x="550" y="2220" fill="#d57425">右转180° → 后退65</text>
+    <text x="470" y="1275">E (320,1200) →</text><text x="470" y="1335" fill="#d57425">右转90° → 后退65</text>
+    <text x="1300" y="1890">D 转向 (1200,2145)</text><text x="500" y="1100">E 转向 (385,1200)</text>
+    <text x="1460" y="2150" font-size="38">下侧车道 y=2070</text>
+    <text x="1450" y="1460" font-size="38">C6.67-A5 · 单位 mm</text>
+    <text x="1450" y="1530" font-size="38">原点左上 · x→ / y↓</text>
+    <text x="1450" y="1600" font-size="38">D处白区包络存在重叠</text>
+    <text x="1450" y="1670" font-size="38">C离站：前进65 + 1830</text>
+    <text x="1450" y="1740" font-size="38">蓝虚线：回C或回A</text>
+  </g>
+  <g fill="#283f36" font-family="Microsoft YaHei, sans-serif" font-size="42" text-anchor="middle" dominant-baseline="central">
+    <text x="75" y="1050">3</text><text x="75" y="1200">2</text><text x="75" y="1350">1</text>
+    <text x="1050" y="2325">3</text><text x="1200" y="2325">2</text><text x="1350" y="2325">1</text>
+  </g>
+</svg>

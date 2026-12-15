@@ -1,0 +1,11 @@
+{
+  "correction_span_ms": 120,
+  "pickup_span_ms": 160,
+  "correction_speed_mm_s": 8,
+  "pickup_speed_mm_s": 4,
+  "correction_spread_mm": 1.5,
+  "pickup_spread_mm": 0.8,
+  "match_score": 0.82,
+  "search_px": 12,
+  "maximum_gap_ms": 100
+}

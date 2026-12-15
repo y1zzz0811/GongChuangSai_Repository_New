@@ -1,0 +1,10 @@
+__pycache__/
+*.pyc
+*.so
+*.dll
+*.pending.so
+*_prepared_manifest.json
+*.log
+.venv/
+.ssh*/
+captures/

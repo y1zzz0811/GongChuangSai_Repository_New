@@ -1,0 +1,2 @@
+# Preserve the deployed source bytes so SHA-256 preflight works on Linux.
+* -text
